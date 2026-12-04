@@ -1,6 +1,7 @@
 package osd
 
 import (
+	"fmt"
 	"image"
 	"image/color"
 	"image/png"
@@ -115,6 +116,7 @@ func TestRenderSamples(t *testing.T) {
 	dir := outDir(t)
 	o := New(Options{Enabled: true, Scale: 1}, testLogger())
 	art := testArtwork(t, o, color.RGBA{R: 226, G: 88, B: 54, A: 255})
+	blue := testArtwork(t, o, color.RGBA{R: 60, G: 110, B: 235, A: 255})
 
 	cases := []struct {
 		name string
@@ -199,6 +201,38 @@ func TestRenderSamples(t *testing.T) {
 				{Title: "Redbone", Artist: "Childish Gambino"},
 			},
 			queueArt: []*artwork{nil, nil, nil, nil},
+		}},
+		{"volume-hot", frameState{
+			kind: KindVolume, volume: 95, bar: 0.95, progress: 0.36,
+			elapsed: 114 * time.Second, total: 318 * time.Second,
+			title: "Weird Fishes / Arpeggi", artist: "Radiohead",
+			art: art, accent: art.accent, artFade: 1,
+		}},
+		{"volume-rolling", frameState{
+			kind: KindVolume, volume: 50, bar: 0.5, progress: 0.36,
+			elapsed: 114 * time.Second, total: 318 * time.Second,
+			title: "Weird Fishes / Arpeggi", artist: "Radiohead",
+			art: art, accent: art.accent, artFade: 1,
+			rollFrom: 45, roll: 0.4, flash: 0.7, flashFrom: 9, flashTo: 10,
+		}},
+		{"track-sliding", frameState{
+			kind: KindTrack, dir: Forward, progress: 0.02,
+			elapsed: 4 * time.Second, total: 238 * time.Second,
+			title: "Sunset Lover", artist: "Petit Biscuit",
+			art: art, accent: art.accent, artFade: 1,
+			slideFrom: blue.img, slide: 0.35, slideDir: Forward,
+		}},
+		{"peek-long", frameState{
+			kind: KindPeek, accent: art.accent, selected: 6, peekFrom: peekWindow(6, 14),
+			shimmer: 0.3,
+			queue: func() []Track {
+				q := make([]Track, 14)
+				for i := range q {
+					q[i] = Track{Title: fmt.Sprintf("Track number %d", i+1), Artist: "Artist"}
+				}
+				return q
+			}(),
+			queueArt: []*artwork{art, art, art, art, art, art, art, nil, nil, art, art, art, art, art},
 		}},
 		{"volume-long-track", frameState{
 			kind: KindVolume, volume: 45, bar: 0.45, progress: 0.38,

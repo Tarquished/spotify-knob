@@ -6,6 +6,8 @@ import (
 	"image/color"
 	"math"
 	"time"
+
+	"golang.org/x/image/font"
 )
 
 // Kind selects which card is drawn.
@@ -67,6 +69,22 @@ type frameState struct {
 	flash     float64
 	flashFrom int
 	flashTo   int
+
+	// The percentage's roll: rollFrom is the reading it is rolling away
+	// from, roll runs 0 -> 1 over the roll and is 1 when nothing is rolling.
+	rollFrom int
+	roll     float64
+
+	// The track card's cover hand-over: slideFrom is the outgoing cover,
+	// slide runs 0 -> 1, slideDir says which way the covers travel.
+	slideFrom *image.RGBA
+	slide     float64
+	slideDir  Direction
+
+	// The peek card's shimmer over covers that have not arrived, 0..1, and
+	// the first queue row on screen.
+	shimmer  float64
+	peekFrom int
 }
 
 // contentKey identifies a rendered card, so an unchanged one is not redrawn.
@@ -91,6 +109,13 @@ type contentKey struct {
 	flash     int
 	flashFrom int
 	flashTo   int
+	rollFrom  int
+	roll      int
+	slideFrom *image.RGBA
+	slide     int
+	slideDir  Direction
+	shimmer   int
+	peekFrom  int
 }
 
 func (st frameState) key(barPx, cardPx float64, rev int) contentKey {
@@ -117,6 +142,13 @@ func (st frameState) key(barPx, cardPx float64, rev int) contentKey {
 		flash:     int(st.flash * 48),
 		flashFrom: st.flashFrom,
 		flashTo:   st.flashTo,
+		rollFrom:  st.rollFrom,
+		roll:      int(st.roll * 64),
+		slideFrom: st.slideFrom,
+		slide:     int(st.slide * 96),
+		slideDir:  st.slideDir,
+		shimmer:   int(st.shimmer * 40),
+		peekFrom:  st.peekFrom,
 	}
 }
 
@@ -144,10 +176,13 @@ func (o *OSD) renderFrame(st frameState) {
 	p.blitMask(o.shadowMask(cx, cy+l.shadowOff, cw, ch, rad), colShadow)
 
 	// Card body: a vertical graphite gradient, not flat black, so the surface
-	// reads as a physical panel.
+	// reads as a physical panel. The graphite carries a trace of the cover's
+	// colour - a few percent, enough that a red record makes a faintly warm
+	// card and a blue one a faintly cool one, the way the lyrics panel takes
+	// on its cover, without the card ever reading as coloured.
 	p.begin(cx, cy, cw, ch)
 	p.roundRect(cx, cy, cw, ch, rad)
-	p.linear(cx, cy, cx, cy+ch, colCardTop, colCardBottom)
+	p.linear(cx, cy, cx, cy+ch, cardTint(colCardTop, accent, 0.035), cardTint(colCardBottom, accent, 0.022))
 
 	// Accent halo bleeding out of the artwork, clipped to the card by
 	// painting it through the same rounded path.
@@ -311,12 +346,17 @@ func formatClock(d time.Duration) string {
 
 // drawPeek is the queue browser: the tracks coming up, with the selected one
 // highlighted. Turning the knob moves the highlight; pressing it plays.
+//
+// The list scrolls once the selection passes the third row (peekWindow), and
+// a counter in the header says where in the queue the highlight is, so a
+// long queue is browsable rather than ending at the fourth row.
 func (o *OSD) drawPeek(st frameState, accent color.RGBA, cx, cy, cw float64) {
 	l := o.layout
 	p := o.paint
 	fs := o.fonts
 
 	headFace := fs.face(bold, l.px(9.5))
+	countFace := fs.face(semibold, l.px(10.5))
 	titleFace := fs.face(semibold, l.px(13))
 	artistFace := fs.face(regular, l.px(11))
 
@@ -327,18 +367,34 @@ func (o *OSD) drawPeek(st frameState, accent color.RGBA, cx, cy, cw float64) {
 		return
 	}
 
+	// "3 / 14": the position bright, the total quiet, tabular so the
+	// counter does not shuffle as it counts.
+	pos := fmt.Sprintf("%d", st.selected+1)
+	of := fmt.Sprintf(" / %d", len(st.queue))
+	ofW := measureTabular(countFace, of)
+	posW := measureTabular(countFace, pos)
+	right := cx + cw - l.px(22)
+	drawTabular(p.dst, countFace, colTextMuted, right-ofW, cy+l.px(30), of)
+	drawTabular(p.dst, countFace, colText, right-ofW-posW, cy+l.px(30), pos)
+
 	textX := cx + l.px(22) + l.peekThumb + l.px(14)
 	textMax := cx + cw - l.px(22) - textX
 
-	rows := st.queue
-	if len(rows) > peekRows {
-		rows = rows[:peekRows] // never draw past the card
-	}
-	for i, t := range rows {
-		ry := cy + l.peekTop + float64(i)*l.peekRowH
+	from := st.peekFrom
+	end := min(from+peekRows, len(st.queue))
+	for row, i := 0, from; i < end; row, i = row+1, i+1 {
+		t := st.queue[i]
+		ry := cy + l.peekTop + float64(row)*l.peekRowH
 		selected := i == st.selected
 
+		// Rows at a scrolled edge fade a little, a hint that the list goes
+		// on past them.
+		fade := 1.0
+		if (row == 0 && from > 0) || (row == peekRows-1 && end < len(st.queue)) {
+			fade = 0.55
+		}
 		if selected {
+			fade = 1
 			p.begin(cx+l.px(12), ry+l.px(2), cw-l.px(24), l.peekRowH-l.px(4))
 			p.roundRect(cx+l.px(12), ry+l.px(2), cw-l.px(24), l.peekRowH-l.px(4), l.peekRowRad)
 			p.flat(scaleAlpha(premul(accent), 0.18))
@@ -348,21 +404,25 @@ func (o *OSD) drawPeek(st frameState, accent color.RGBA, cx, cy, cw float64) {
 		if i < len(st.queueArt) {
 			art = st.queueArt[i]
 		}
-		o.drawThumb(art, accent, cx+l.px(22), ry+(l.peekRowH-l.peekThumb)/2)
+		o.drawThumb(art, accent, cx+l.px(22), ry+(l.peekRowH-l.peekThumb)/2, st.shimmer, row, fade)
 
 		title := colText
 		if !selected {
 			title = rgba(255, 255, 255, 0.78)
 		}
-		drawText(p.dst, titleFace, title, textX, ry+l.px(21),
+		drawText(p.dst, titleFace, scaleAlpha(title, fade), textX, ry+l.px(21),
 			truncate(titleFace, t.Title, textMax))
-		drawText(p.dst, artistFace, colTextMuted, textX, ry+l.px(36),
+		drawText(p.dst, artistFace, scaleAlpha(colTextMuted, fade), textX, ry+l.px(36),
 			truncate(artistFace, t.Artist, textMax))
 	}
 }
 
-// drawThumb is the small square cover used in the queue rows.
-func (o *OSD) drawThumb(art *artwork, accent color.RGBA, x, y float64) {
+// drawThumb is the small square cover used in the queue rows. A cover that
+// has not arrived yet is a quiet plate with a glint sweeping across it - the
+// row says "loading" rather than showing a flat block of colour that looks
+// like a cover of its own. Each row's glint runs a little behind the one
+// above, so the column shimmers as a wave rather than blinking in unison.
+func (o *OSD) drawThumb(art *artwork, accent color.RGBA, x, y, shimmer float64, row int, fade float64) {
 	l := o.layout
 	p := o.paint
 	size := l.peekThumb
@@ -375,11 +435,15 @@ func (o *OSD) drawThumb(art *artwork, accent color.RGBA, x, y float64) {
 
 	if art != nil && art.thumb != nil {
 		clip()
-		p.picture(art.thumb, x, y, 1)
+		p.picture(art.thumb, x, y, fade)
 	} else {
 		clip()
 		p.linear(x, y, x+size, y+size,
-			scaleAlpha(premul(accent), 0.34), scaleAlpha(premul(accent), 0.14))
+			scaleAlpha(premul(accent), 0.16*fade), scaleAlpha(rgba(255, 255, 255, 0.05), fade))
+		ph := math.Mod(shimmer+1-float64(row)*0.14, 1)
+		gx := x - size*0.6 + ph*size*2.2
+		clip()
+		p.radial(gx, y+size*0.35, size*0.75, rgba(255, 255, 255, 0.13*fade))
 	}
 
 	coverEdge(p, x, y, size, rad)
@@ -418,6 +482,11 @@ func (o *OSD) drawArtwork(st frameState, accent color.RGBA, x, y float64) {
 	// there as an object rather than a printed square.
 	p.blitMask(o.artShadowMask(x, y+l.px(3), size, l.artRadius), rgba(0, 0, 0, 0.42))
 
+	if st.slide < 1 && st.slideFrom != nil {
+		o.drawCoverSlide(st, accent, x, y)
+		return
+	}
+
 	if st.art != nil && st.art.img != nil && st.artFade > 0 {
 		// Base plate first: while the cover fades in, it fades in over
 		// something, not over the card gradient.
@@ -445,6 +514,55 @@ func (o *OSD) drawArtwork(st frameState, accent color.RGBA, x, y float64) {
 	p.circle(x+size/2, y+size/2, hr)
 	p.flat(colCardBottom)
 
+	o.artEdge(x, y, size)
+}
+
+// drawCoverSlide is the track card's cover hand-over, played inside the
+// cover's own rounded frame like a sleeve being swapped in a slot. The new
+// cover slides across in the direction of the skip and over the old one,
+// which drifts a short way the other direction and sinks into shadow - a
+// card dealt on top of another, not two tiles sliding in lockstep. A soft
+// shadow rides the new cover's leading edge, which is what sells the layering.
+func (o *OSD) drawCoverSlide(st frameState, accent color.RGBA, x, y float64) {
+	l := o.layout
+	p := o.paint
+	size := l.artSize
+	clip := func() {
+		p.begin(x, y, size, size)
+		p.roundRect(x, y, size, size, l.artRadius)
+	}
+
+	t := clamp01(st.slide)
+	u := 1 - t
+	e := 1 - u*u*u*u // quart out: a firm push that settles gently
+
+	sign := 1.0 // next: the new cover arrives from the right
+	if st.slideDir == Backward {
+		sign = -1 // previous: the earlier cover comes back from the left
+	}
+
+	clip()
+	p.flat(rgba(12, 12, 15, 1)) // what the old cover sinks into
+
+	clip()
+	p.picture(st.slideFrom, x-sign*size*0.34*e, y, 1-0.6*e)
+
+	newX := x + sign*size*u
+	edge := newX // leading edge of the new cover
+	if sign < 0 {
+		edge = newX + size
+	}
+	if u > 0.002 {
+		clip()
+		p.linear(edge, 0, edge-sign*l.px(18), 0, rgba(0, 0, 0, 0.5), color.RGBA{})
+	}
+
+	clip()
+	p.picture(o.coverImage(nil, accent), newX, y, 1)
+	if st.art != nil && st.art.img != nil {
+		clip()
+		p.picture(st.art.img, newX, y, st.artFade)
+	}
 	o.artEdge(x, y, size)
 }
 
@@ -477,9 +595,7 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 		speakerMuted(p, l.contentR-readW, baseline-s*0.9, s)
 		p.flat(colTextMuted)
 	} else {
-		pct := fmt.Sprintf("%d%%", st.volume)
-		readW = measureTabular(pctFace, pct)
-		drawTabular(p.dst, pctFace, colText, l.contentR-readW, baseline, pct)
+		readW = o.drawReading(st, pctFace, l.contentR, baseline)
 	}
 
 	title := st.title
@@ -532,11 +648,18 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 		flashing := st.flash > 0 && i >= lo && i < hi
 		p.begin(x, barY, segW, l.barH)
 		p.roundRect(x, barY, segW, l.barH, segRad)
+		heat := l.segmentHeat(i)
 		switch {
 		case i < lit:
 			// Gradient across the whole run, so the meter reads as one object.
 			p.linear(l.textX, 0, l.textX+barW, 0,
 				premul(accent), premul(lighten(accent, 0.3)))
+			if heat > 0 {
+				// The top of the dial warms toward amber, segment by segment.
+				p.begin(x, barY, segW, l.barH)
+				p.roundRect(x, barY, segW, l.barH, segRad)
+				p.flat(scaleAlpha(colHot, 0.25+0.6*heat))
+			}
 			if flashing && up {
 				p.begin(x, barY, segW, l.barH)
 				p.roundRect(x, barY, segW, l.barH, segRad)
@@ -546,8 +669,96 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 			p.flat(lerpColor(track, scaleAlpha(premul(accent), 0.55), st.flash))
 		default:
 			p.flat(track)
+			if heat > 0 && !muted {
+				// Unlit, the warm zone is only a hint of a tint, so where the
+				// dial gets loud is visible before it is reached.
+				p.begin(x, barY, segW, l.barH)
+				p.roundRect(x, barY, segW, l.barH, segRad)
+				p.flat(scaleAlpha(colHot, 0.05+0.05*heat))
+			}
 		}
 	}
+}
+
+// drawReading draws the percentage right-aligned at right and returns its
+// width. While a click's roll is running, each digit that changed rolls like
+// an odometer wheel - the old digit leaving and the new one arriving in the
+// direction the knob turned, up for louder - and digits that stayed the same
+// hold still. It is what makes the number feel attached to the dial rather
+// than reprinted.
+func (o *OSD) drawReading(st frameState, face font.Face, right, baseline float64) float64 {
+	p := o.paint
+	cur := fmt.Sprintf("%d%%", st.volume)
+	if st.roll >= 1 || st.rollFrom <= 0 || st.rollFrom == st.volume {
+		w := measureTabular(face, cur)
+		drawTabular(p.dst, face, colText, right-w, baseline, cur)
+		return w
+	}
+
+	old := fmt.Sprintf("%d%%", st.rollFrom)
+	// Right-align the two readings slot for slot; a missing leading digit is
+	// an empty slot, so 95 -> 100 rolls the "1" in from nothing.
+	n := max(len(old), len(cur))
+	pad := func(s string) string {
+		for len(s) < n {
+			s = " " + s
+		}
+		return s
+	}
+	old, cur = pad(old), pad(cur)
+
+	cell := digitCell(face)
+	slotW := func(c byte) float64 {
+		if c == '%' {
+			return measure(face, "%")
+		}
+		return cell
+	}
+	total := 0.0
+	for i := 0; i < n; i++ {
+		total += slotW(cur[i])
+	}
+
+	// The wheel's window is exactly the digits' height, so a digit is only
+	// visible while it is in the window - leaving, it is cut off at the top
+	// edge like a number turning out of sight, not left hanging above.
+	b, _ := font.BoundString(face, "0")
+	digitH := float64(-b.Min.Y) / 64
+	top := baseline - digitH - 1
+	band := digitH + 2
+	travel := digitH + 3
+
+	e := easeOutCubic(st.roll)
+	dir := 1.0 // louder: digits rise
+	if st.volume < st.rollFrom {
+		dir = -1
+	}
+
+	x := right - total
+	for i := 0; i < n; i++ {
+		w := slotW(cur[i])
+		draw := func(c byte, dy, a float64) {
+			if c == ' ' || a <= 0.01 {
+				return
+			}
+			g := string(c)
+			gx := x
+			if c != '%' {
+				gx += (cell - measure(face, g)) / 2
+			}
+			if clip := clipTo(p.dst, x-1, top, w+2, band); clip != nil {
+				drawText(clip, face, scaleAlpha(colText, a), gx, baseline+dy, g)
+			}
+		}
+		if old[i] == cur[i] {
+			draw(cur[i], 0, 1)
+		} else {
+			draw(old[i], -dir*travel*e, 1-e)
+			draw(cur[i], dir*travel*(1-e), e)
+		}
+		x += w
+	}
+	return total
 }
 
 // speakerAspect is the muted speaker glyph's width as a multiple of its
@@ -558,8 +769,14 @@ const speakerAspect = 1.3
 // s tall with its top-left corner at (x, y): the universal "muted" mark.
 func speakerMuted(p *painter, x, y, s float64) {
 	p.begin(x, y, s*speakerAspect, s)
+	speakerBody(p, x, y, s)
+	speakerCross(p, x, y, s)
+}
 
-	// Body and cone as one outline: a small box with a flared front.
+// speakerBody adds the speaker itself - a small box with a flared cone -
+// to the current path, s tall with its top-left corner at (x, y). It is
+// about 0.56*s wide.
+func speakerBody(p *painter, x, y, s float64) {
 	p.polygon(
 		x, y+s*0.34,
 		x+s*0.24, y+s*0.34,
@@ -568,7 +785,10 @@ func speakerMuted(p *painter, x, y, s float64) {
 		x+s*0.24, y+s*0.66,
 		x, y+s*0.66,
 	)
+}
 
+// speakerCross adds the "muted" cross to the right of a speakerBody.
+func speakerCross(p *painter, x, y, s float64) {
 	// The cross, two bars at 45 degrees, centred to the speaker's right.
 	cx, cy := x+s*1.04, y+s*0.5
 	arm := s * 0.19
@@ -699,4 +919,66 @@ func (l layout) shadowRect() image.Rectangle {
 		int(l.cardX+l.cardW)+spread,
 		int(l.cardY+l.shadowOff+l.cardH)+spread,
 	)
+}
+
+// cardTint mixes a fraction f of accent's colour into a premultiplied card
+// colour, keeping the card's own opacity.
+func cardTint(base, accent color.RGBA, f float64) color.RGBA {
+	a := float64(base.A) / 255
+	mix := func(b, c uint8) uint8 {
+		return uint8(float64(b) + (float64(c)*a-float64(b))*f)
+	}
+	return color.RGBA{R: mix(base.R, accent.R), G: mix(base.G, accent.G), B: mix(base.B, accent.B), A: base.A}
+}
+
+// colHot is the warm tint the meter's top segments take on, the way the top
+// of a mixer's level meter goes amber: not a warning, just a sense of how far
+// up the dial is.
+var colHot = color.RGBA{R: 255, G: 172, B: 58, A: 255}
+
+// hotFrom is the first meter segment in the warm zone - the one 85% lights.
+func (l layout) hotFrom() int { return l.litSegments(85) - 1 }
+
+// segmentHeat is how warm segment i is: 0 below the zone, rising to 1 at
+// the top segment.
+func (l layout) segmentHeat(i int) float64 {
+	h := l.hotFrom()
+	if i < h {
+		return 0
+	}
+	return float64(i-h+1) / float64(l.barSegments-h)
+}
+
+// easeOutCubic decelerates into place.
+func easeOutCubic(t float64) float64 {
+	t = clamp01(t)
+	u := 1 - t
+	return 1 - u*u*u
+}
+
+// speakerWaves adds n of three sound-wave arcs to the right of a
+// speakerBody at (x, y), s tall: the louder, the more waves.
+func speakerWaves(p *painter, x, y, s float64, from, to int) {
+	cx, cy := x+s*0.38, y+s*0.5
+	for i := from; i < to && i < 3; i++ {
+		r := s * (0.42 + 0.22*float64(i))
+		arcBand(p, cx, cy, r, s*0.062, 46)
+	}
+}
+
+// arcBand adds a short arc of the given thickness, centred on the +x axis
+// and spanning +-deg degrees, as one polygon.
+func arcBand(p *painter, cx, cy, r, th, deg float64) {
+	const n = 10
+	pts := make([]float64, 0, (n+1)*4)
+	a := deg * math.Pi / 180
+	for k := 0; k <= n; k++ {
+		t := -a + 2*a*float64(k)/n
+		pts = append(pts, cx+(r+th)*math.Cos(t), cy+(r+th)*math.Sin(t))
+	}
+	for k := n; k >= 0; k-- {
+		t := -a + 2*a*float64(k)/n
+		pts = append(pts, cx+(r-th)*math.Cos(t), cy+(r-th)*math.Sin(t))
+	}
+	p.polygon(pts...)
 }

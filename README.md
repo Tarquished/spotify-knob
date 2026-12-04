@@ -176,6 +176,8 @@ Kalau lo lebih suka double-press, isi `double_press_ms: 250`. Hot reload aktif, 
 
 Tahan Alt lalu puter knob, dan kartunya berubah jadi daftar 4 lagu berikutnya lengkap sama cover. Putaran pertama membuka daftar di baris teratas; putaran berikutnya mindahin pilihan. Arah puterannya sama dengan arah volume: muter ke arah “naik” artinya maju — volume naik, atau pilihan maju ke lagu berikutnya (turun di layar). Daftarnya digambar urut waktu dari atas ke bawah, jadi knob dicocokin ke urutan antrean, bukan ke sumbu layar. Jendelanya diperpanjang tiap kali lo muter, jadi lo nggak dikejar waktu. Pencet knob buat mainin yang kepilih.
 
+Antreannya nggak berhenti di baris keempat: begitu pilihan lewat baris ketiga, daftarnya ikut scroll, jadi selalu ada satu lagu berikutnya yang keliatan. Pojok kanan header nunjukin posisinya (`7 / 14`), baris di tepi yang kepotong agak redup sebagai tanda daftarnya masih lanjut, dan cover yang belum kemuat nampilin kilau yang nyapu pelan (beda baris beda fase, jadi kayak gelombang) — bukan kotak warna polos yang keliatan kayak cover beneran.
+
 **Kenapa bukan tahan knob.** Desain awalnya memang tahan-knob, tapi di keyboard ini tahan lama diklaim duluan sama firmware keyboard-nya sendiri buat menu lighting. Itu terjadi di dalam keyboard — Windows nggak pernah lihat event-nya, jadi nggak ada software di sisi PC yang bisa mencegatnya, hook sekelas apa pun. Satu-satunya jalan adalah nggak memakai gesture itu. Gesture tahan masih tersedia lewat `peek_gesture: "hold"` buat keyboard yang nggak mengklaimnya.
 
 Lompat ke tengah antrean nggak punya endpoint khusus di Web API. Mainin lagu lewat URI doang bisa, tapi itu ngebuang playlist yang lagi lo dengerin. Jadi kalau Spotify ngelaporin ada context (playlist/album), daemon minta context itu dengan offset ke lagu yang dipilih — playlist-nya utuh, antrean setelahnya tetep jalan. Buat lagu yang nggak punya context (misal hasil "Add to queue" manual), nggak ada yang perlu dijaga, jadi URI polos yang dipakai. Baris pertama antrean cukup pakai `next` biasa.
@@ -188,11 +190,21 @@ Volume digambar sebagai **meter bersegmen** — satu segmen per klik knob, dua p
 
 Tapi bentuk doang ternyata belum cukup: dua-duanya masih warna aksen dan numpuk atas-bawah, jadi sekilas mata masih nanya "yang volume yang mana?". Sekarang yang jadi subjek kartunya yang nyala. Di kartu volume, meternya satu-satunya benda berwarna aksen; baris progress mundur jadi putih netral tanpa glow, kepalanya lebih kecil, jamnya lebih redup. Di kartu ganti lagu kebalikannya: progress-nya tampil penuh warna aksen.
 
+### Ganti lagu: cover-nya diganti, bukan langsung ketuker
+
+Pas next/previous, cover baru geser masuk searah tombolnya (next dari kanan, previous dari kiri) dan numpuk di atas cover lama, yang mundur sedikit ke arah sebaliknya sambil tenggelam ke gelap. Di tepi depan cover baru ada bayangan tipis, jadi kerasa kayak kartu ditaruh di atas kartu lain. Semuanya di dalam bingkai rounded cover, ~0,46 detik. Kalau lagu barunya satu album sama sebelumnya (cover sama), nggak ada animasi.
+
+Ini juga jalan walau kartunya lagi nggak tampil, selama lagu terakhir yang diketahui kartu belum mungkin selesai (durasinya belum habis). Jadi cover lama yang digeser keluar selalu lagu yang beneran barusan diputer, bukan lagu basi dari setengah jam lalu.
+
 ### Kartu volume
 
 - **Arah putaran keliatan.** Pas kartu udah tampil dan knob diputer lagi, segmen yang barusan nyala dapet kilau putih yang pudar dalam ~0,4 detik; kalau diputer turun, segmen yang barusan mati nyisain bayangan warna aksen yang pudar. Mata langsung jatuh ke ujung meter yang berubah, dan tau arahnya. Nggak muncul pas kartu baru nongol, karena volume terakhir yang kartu inget bisa aja udah basi (diubah dari app Spotify).
 - **Mute keliatan mute.** Volume 0 bukan "0%" lagi, tapi ikon speaker dicoret. Meternya ikut redup dan glow cover di belakang kartu dikecilin, jadi kartunya ikut "diem".
 - **Angkanya nggak goyang.** Persen dan jam progress pakai digit selebar sama (kayak tabular figures), jadi pas knob diputer cepet yang berubah cuma digitnya; "45%" dan "50%" mulai dan selesai di posisi yang sama.
+- **Angkanya muter kayak odometer.** Tiap klik, digit yang berubah gulung keluar dan digit baru gulung masuk searah puteran (naik = angka naik), di dalam jendela setinggi digitnya. Digit yang nggak berubah diem.
+- **Zona panas di ujung atas.** Dari 85% ke atas, segmen-segmen teratas makin hangat ke arah amber kayak meter mixer. Pas belum nyala pun zona itu udah keliatan samar, jadi lo tau dari jauh di mana "keras"-nya mulai.
+- **Kartunya kebawa warna cover.** Grafit kartunya dicampur warna cover sekitar 3%: cover merah bikin kartunya agak hangat, cover biru agak dingin. Cukup buat nyambung sama panel lirik, nggak sampai keliatan berwarna.
+- **Kalau panel lirik lagi kebuka, volumenya pindah ke header panel.** Bukan kartu kedua di bawah layar, tapi kapsul kecil di kanan header: speaker yang gelombangnya nambah sesuai level (1–3, sisanya bayangan tipis; 0% jadi speaker dicoret), 12 batang yang makin tinggi kayak irisan volume (dua teratas amber), dan angkanya. Muncul sambil geser masuk dari kanan, nyembunyiin kontrol header selama tampil, dan ilang 1,5 detik setelah klik terakhir. Klik di kapsulnya cuma nge-drag panel; nggak bisa nyenggol tombol tutup yang ada di bawahnya.
 - **Cover sama kayak di panel lirik.** Bayangan halus di bawah cover, plus garis tepi terang di luar dan gelap di dalam. Cover gelap nggak tenggelam ke kartu, cover putih nggak keliatan kayak lubang. Dua tempat itu pakai fungsi yang sama, jadi nggak bisa beda sendiri.
 
 ### Progress lagu
@@ -563,6 +575,11 @@ Yang dicover:
 - **Titik intro** — penuh di awal intro, setengah pudar setengah detik sebelum baris pertama, hilang begitu nyanyi mulai, dan nggak muncul buat intro sependek 1 detik
 - **Ambient cover terang** — cover putih jadi latar gelap, nggak terang
 - **Kartu volume** — klik waktu kartu udah tampil nandain segmen yang berubah dan arahnya (45%→50% = segmen 9→10, turun ke 40% = 10→8), cue-nya hilang sendiri setelah ~0,4 detik, nggak muncul pas kartu baru nongol atau volumenya sama; pemetaan volume ke segmen (1% tetap nyalain satu segmen); digit tabular bikin semua angka dua digit sama lebarnya; kartu mute beda dari kartu 1%
+- **Odometer** — klik waktu kartu tampil mulai gulungan dari angka sebelumnya, selesai sendiri, dan nggak muncul pas kartu baru nongol; gambar di tengah gulungan beda dari yang udah diem
+- **Ganti cover** — skip waktu kartu tampil geser cover lama ke arah yang bener, nggak ada animasi kalau sebelum dan sesudahnya sama-sama nggak ada cover, dan animasinya bersih sendiri; lagu yang durasinya udah habis nggak dianggap masih diputer
+- **Antrean panjang** — jendela scroll nyimpen satu baris lookahead dan berhenti di ujung daftar
+- **Zona panas** — mulai di segmen yang dinyalain 85% dan naik ke panas penuh di segmen teratas
+- **Kapsul volume di panel lirik** — muncul pas klik, cue arah cuma kalau kapsulnya udah tampil, klik di kapsul jadi drag (bukan tutup panel), dan ilang setelah hold-nya habis
 - **Config** — BOM dari Notepad ditoleransi, UTF-16 ditolak dengan pesan yang jelas, key yang absen tetep pakai default
 - **Riwayat lagu** — mundur berkali-kali jalan beneran, cabang baru ngebuang riwayat di depannya, dan ada batas maksimal
 - **Warna aksen** — nolak background gelap, jatuh ke hijau Spotify kalau cover-nya monokrom

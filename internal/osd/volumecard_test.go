@@ -108,3 +108,146 @@ func TestMutedCardRenders(t *testing.T) {
 		t.Fatal("want the muted card to look different from a 1% card")
 	}
 }
+
+// A click while the card is up rolls the reading from the old value; the
+// roll finishes on its own.
+func TestVolumeRoll(t *testing.T) {
+	o := testOSD()
+	ctx := context.Background()
+	o.apply(event{typ: evVolume, kind: KindVolume, volume: 45}, ctx)
+	st, _, _ := o.advance(o.phaseStart.Add(enterDur + time.Millisecond))
+	if st.roll != 1 {
+		t.Fatalf("want no roll on first appearance, got %v", st.roll)
+	}
+	o.apply(event{typ: evVolume, kind: KindVolume, volume: 50}, ctx)
+	st, _, _ = o.advance(o.rollAt.Add(rollDur / 2))
+	if st.roll <= 0 || st.roll >= 1 || st.rollFrom != 45 {
+		t.Fatalf("want a half-done roll from 45, got roll %v from %d", st.roll, st.rollFrom)
+	}
+	st, _, _ = o.advance(o.rollAt.Add(rollDur + time.Millisecond))
+	if st.roll != 1 {
+		t.Fatalf("want the roll finished, got %v", st.roll)
+	}
+}
+
+// The rolling reading renders, and differs from the settled one mid-roll.
+func TestRollingReadingRenders(t *testing.T) {
+	o := testOSD()
+	base := frameState{kind: KindVolume, volume: 50, bar: 0.5, title: "x", accent: colAccentFallback, roll: 1}
+	o.renderFrame(base)
+	settled := append([]uint8(nil), o.paint.dst.Pix...)
+	rolling := base
+	rolling.rollFrom, rolling.roll = 45, 0.4
+	o.renderFrame(rolling)
+	if string(settled) == string(o.paint.dst.Pix) {
+		t.Fatal("want the reading to look different mid-roll")
+	}
+}
+
+// A skip while the card is up slides the old cover out; one with nothing to
+// hand over from does not.
+func TestTrackCoverSlide(t *testing.T) {
+	o := testOSD()
+	ctx := context.Background()
+	old := testArtwork(t, o, colAccentFallback)
+
+	o.apply(event{typ: evTrack, kind: KindTrack, track: Track{Title: "a"}}, ctx)
+	if !o.slideAt.IsZero() {
+		t.Fatal("want no slide when there was no cover before either")
+	}
+	o.content.art = old
+	o.apply(event{typ: evTrack, kind: KindTrack, dir: Backward, track: Track{Title: "b"}}, ctx)
+	st, _, _ := o.advance(o.slideAt.Add(slideDur / 3))
+	if st.slideFrom != old.img || st.slide <= 0 || st.slide >= 1 || st.slideDir != Backward {
+		t.Fatalf("want a backward slide from the old cover, got %v %v", st.slide, st.slideDir)
+	}
+	o.renderFrame(st) // must not panic mid-slide
+	st, _, _ = o.advance(o.slideAt.Add(slideDur + time.Millisecond))
+	if st.slide != 1 || st.slideFrom != nil {
+		t.Fatalf("want the slide finished, got %v", st.slide)
+	}
+}
+
+func TestSongStillPlaying(t *testing.T) {
+	o := testOSD()
+	now := time.Now()
+	o.setTiming(Track{Duration: time.Minute, Position: 50 * time.Second, PositionAt: now, Playing: true})
+	if !o.songStillPlaying(now.Add(5 * time.Second)) {
+		t.Fatal("want the song still playing 5s later")
+	}
+	if o.songStillPlaying(now.Add(20 * time.Second)) {
+		t.Fatal("want the song over once its length has run out")
+	}
+	o.setTiming(Track{})
+	if o.songStillPlaying(now) {
+		t.Fatal("want no claim about a song of unknown length")
+	}
+}
+
+func TestPeekWindowScrolls(t *testing.T) {
+	for _, c := range []struct{ sel, n, want int }{
+		{0, 3, 0}, {3, 4, 0}, {0, 14, 0}, {2, 14, 0}, {3, 14, 1}, {6, 14, 4}, {13, 14, 10},
+	} {
+		if got := peekWindow(c.sel, c.n); got != c.want {
+			t.Errorf("peekWindow(%d, %d) = %d, want %d", c.sel, c.n, got, c.want)
+		}
+	}
+}
+
+func TestHotZone(t *testing.T) {
+	l := newLayout(1, "")
+	if l.segmentHeat(l.hotFrom()-1) != 0 {
+		t.Fatal("want no heat below the warm zone")
+	}
+	if l.segmentHeat(l.hotFrom()) <= 0 || l.segmentHeat(l.barSegments-1) != 1 {
+		t.Fatal("want heat rising to 1 at the top segment")
+	}
+	if l.litSegments(85)-1 != l.hotFrom() {
+		t.Fatal("want 85% to light the first warm segment")
+	}
+}
+
+// The lyrics panel's volume pill shows on a click, holds, then goes; while
+// it is up a click on it cannot reach the hidden close button.
+func TestLyricsVolumePill(t *testing.T) {
+	w := newTestPanel()
+	w.win = &lyricsWin{w: 430, h: 540}
+	now := time.Now()
+	w.setVolume(now, 40)
+	for i := 0; i < 20; i++ {
+		now = now.Add(20 * time.Millisecond)
+		w.advance(now)
+	}
+	if w.volLevel < 0.95 {
+		t.Fatalf("want the pill up after a click, got %v", w.volLevel)
+	}
+	if !w.volChangedAt.IsZero() {
+		t.Fatal("want no direction cue for the pill's first value")
+	}
+	w.setVolume(now, 45)
+	if w.volFrom != 40 || w.volChangedAt.IsZero() {
+		t.Fatal("want a cue from 40 for a click while the pill is up")
+	}
+
+	closeX, closeY, _, _, _, _, _ := w.headerMetrics()
+	if z := w.hitZone(int(closeX), int(closeY)); z != zoneHeader {
+		t.Fatalf("a click on the pill over the close button hit zone %v, want plain header", z)
+	}
+
+	now = now.Add(lyrVolHold)
+	for i := 0; i < 40; i++ {
+		now = now.Add(20 * time.Millisecond)
+		w.advance(now)
+	}
+	if w.volLevel > 0.01 {
+		t.Fatalf("want the pill gone after the hold, got %v", w.volLevel)
+	}
+}
+
+func TestVolBarsLit(t *testing.T) {
+	for _, c := range []struct{ v, want int }{{0, 0}, {1, 1}, {50, 6}, {100, lyrVolBars}} {
+		if got := volBarsLit(c.v); got != c.want {
+			t.Errorf("volBarsLit(%d) = %d, want %d", c.v, got, c.want)
+		}
+	}
+}

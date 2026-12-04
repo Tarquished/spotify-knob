@@ -2,6 +2,7 @@ package osd
 
 import (
 	"image"
+	"image/color"
 	"math"
 
 	"golang.org/x/image/vector"
@@ -88,4 +89,54 @@ func (o *OSD) artShadowMask(x, y, size, rad float64) *image.Alpha {
 			roundRect(r, float32(x)-ox, float32(y)-oy, float32(size), float32(size), float32(rad))
 		})
 	})
+}
+
+// placeholderCache keeps the record-shaped placeholder cover as an image, so
+// it can slide and be clipped exactly like a real cover. Two entries are
+// enough: a hand-over involves at most an outgoing and an incoming one.
+type placeholderCache struct {
+	entries [2]struct {
+		size   int
+		accent color.RGBA
+		img    *image.RGBA
+	}
+	next int
+}
+
+func (c *placeholderCache) get(size int, accent color.RGBA) *image.RGBA {
+	for _, e := range c.entries {
+		if e.img != nil && e.size == size && e.accent == accent {
+			return e.img
+		}
+	}
+	p := newPainter(size, size)
+	s := float64(size)
+	p.begin(0, 0, s, s)
+	p.roundRect(0, 0, s, s, 0)
+	p.flat(rgba(22, 22, 26, 1))
+	drawPlaceholder(p, 0, 0, s, accent)
+
+	e := &c.entries[c.next]
+	e.size, e.accent, e.img = size, accent, p.dst
+	c.next = (c.next + 1) % len(c.entries)
+	return p.dst
+}
+
+// drawPlaceholder paints the accent plate with a vinyl motif that stands in
+// for a cover still on its way.
+func drawPlaceholder(p *painter, x, y, size float64, accent color.RGBA) {
+	p.begin(x, y, size, size)
+	p.roundRect(x, y, size, size, 0)
+	p.linear(x, y, x+size, y+size,
+		scaleAlpha(premul(accent), 0.42), scaleAlpha(premul(accent), 0.16))
+
+	r := size * 0.27
+	p.begin(x+size/2-r, y+size/2-r, r*2, r*2)
+	p.circle(x+size/2, y+size/2, r)
+	p.flat(rgba(255, 255, 255, 0.22))
+
+	hr := size * 0.085
+	p.begin(x+size/2-hr, y+size/2-hr, hr*2, hr*2)
+	p.circle(x+size/2, y+size/2, hr)
+	p.flat(colCardBottom)
 }

@@ -154,7 +154,8 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 	// the header is just the cover, the title and the artist. The title's
 	// room is still measured as if they were showing, so hovering never
 	// re-truncates it.
-	ca := w.chromeLevel
+	// The volume pill, while it is up, takes the controls' place.
+	ca := w.chromeLevel * (1 - w.volLevel)
 	if label != "" {
 		badgeW = measureTracked(badgeFace, label, w.px(0.9)) + w.px(14)
 		drawTracked(p.dst, badgeFace, scaleAlpha(labelCol, ca),
@@ -179,6 +180,10 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 			w.drawOpenIcon(openX, closeY, closeR, accent, ca)
 		}
 		w.drawOpacitySlider(sliderX, sliderY, sliderW, accent, ca)
+	}
+	if w.volLevel > 0.004 {
+		_, artY, artSize := w.coverRect()
+		w.drawVolumePill(closeX+closeR, artY+artSize/2, accent)
 	}
 
 	div := cy + w.px(lyrHeaderH) - w.px(1)
@@ -730,6 +735,17 @@ func (w *LyricsWindow) hitZone(x, y int) zone {
 	}
 
 	closeX, closeY, closeR, openX, sliderX, sliderW, sliderY := w.headerMetrics()
+	// While the volume pill covers the controls, it is not a way to reach
+	// them: a click on it must not close the panel through a button that is
+	// not visible. It behaves as plain header, which drags.
+	if w.volLevel > 0.3 {
+		pw, ph := w.volPillSize()
+		_, artY, artSize := w.coverRect()
+		right, mid := closeX+closeR, artY+artSize/2
+		if fx >= right-pw && fx <= right && fy >= mid-ph/2 && fy <= mid+ph/2 {
+			return zoneHeader
+		}
+	}
 	if math.Hypot(fx-closeX, fy-closeY) <= closeR+w.px(4) {
 		return zoneClose
 	}
@@ -1108,4 +1124,130 @@ func (w *LyricsWindow) clampToScreen() {
 	if w.win.y < 0 {
 		w.win.y = 0
 	}
+}
+
+// drawVolumePill is the knob's volume while the panel is open: a small
+// capsule at the right of the header, right-aligned to the close button and
+// centred on the cover. A speaker whose waves fill in with the level, a
+// ramp of bars that rise in height like a volume wedge, and the reading.
+// It glides in from the right as it fades up, and back out as it goes.
+func (w *LyricsWindow) drawVolumePill(right, midY float64, accent color.RGBA) {
+	p := w.paint
+	a := w.volLevel
+	e := 1 - (1-a)*(1-a)*(1-a)
+	right += w.px(10) * (1 - e) // glides in from the right
+	v := w.volValue
+
+	pctFace := w.fonts.face(semibold, w.px(12.5))
+	padL, padR := w.px(11), w.px(13)
+	iconS := w.px(13)
+	iconW := iconS * speakerAspect
+	barW, barGap := w.px(3), w.px(2.2)
+	pw, h := w.volPillSize()
+	x, y := right-pw, midY-h/2
+
+	// The capsule: a raised, nearly opaque chip, so it reads over the
+	// header's glow and the ambient backdrop alike.
+	p.begin(x, y, pw, h)
+	p.roundRect(x, y, pw, h, h/2)
+	p.linear(x, y, x, y+h, scaleAlpha(rgba(44, 44, 52, 0.96), a), scaleAlpha(rgba(30, 30, 36, 0.96), a))
+	p.begin(x, y, pw, h)
+	p.roundRect(x, y, pw, h, h/2)
+	p.roundRectRev(x+1, y+1, pw-2, h-2, h/2-1)
+	p.flat(scaleAlpha(rgba(255, 255, 255, 0.11), a))
+
+	// Speaker: waves light up with the level, the rest stay as faint ghosts
+	// so the icon always has the same shape. At zero, a cross instead.
+	ix, iy := x+padL, midY-iconS/2
+	p.begin(ix, iy, iconW+w.px(2), iconS)
+	speakerBody(p, ix, iy, iconS)
+	p.flat(scaleAlpha(colText, a))
+	if v <= 0 {
+		p.begin(ix, iy, iconW+w.px(2), iconS)
+		speakerCross(p, ix, iy, iconS)
+		p.flat(scaleAlpha(colTextMuted, a))
+	} else {
+		waves := 1
+		if v >= 34 {
+			waves = 2
+		}
+		if v >= 67 {
+			waves = 3
+		}
+		p.begin(ix, iy, iconW+w.px(4), iconS)
+		speakerWaves(p, ix, iy, iconS, 0, waves)
+		p.flat(scaleAlpha(colText, a))
+		if waves < 3 {
+			p.begin(ix, iy, iconW+w.px(4), iconS)
+			speakerWaves(p, ix, iy, iconS, waves, 3)
+			p.flat(scaleAlpha(rgba(255, 255, 255, 0.18), a))
+		}
+	}
+
+	// The wedge: bars grow from short to tall, so the meter reads as volume
+	// at a glance even without the number. Lit bars carry the accent and warm
+	// toward amber at the top, like the volume card's meter.
+	lit := volBarsLit(v)
+	flash, up := 0.0, false
+	lo, hi := 0, 0
+	if !w.volChangedAt.IsZero() && !w.calm() {
+		if t := float64(time.Since(w.volChangedAt)) / float64(lyrVolFlash); t < 1 {
+			flash = (1 - t) * (1 - t)
+			from, to := volBarsLit(w.volFrom), lit
+			up = to > from
+			lo, hi = min(from, to), max(from, to)
+		}
+	}
+	mx := ix + iconW + w.px(9)
+	minH, maxH := w.px(4), w.px(14)
+	base := midY + maxH/2
+	for i := 0; i < lyrVolBars; i++ {
+		f := float64(i) / float64(lyrVolBars-1)
+		bh := minH + (maxH-minH)*f
+		bx := mx + float64(i)*(barW+barGap)
+		by := base - bh
+		heat := 0.0
+		if hot := lyrVolBars * 85 / 100; i >= hot {
+			heat = float64(i-hot+1) / float64(lyrVolBars-hot)
+		}
+		shape := func() {
+			p.begin(bx, by, barW, bh)
+			p.roundRect(bx, by, barW, bh, barW/2)
+		}
+		flashing := flash > 0 && i >= lo && i < hi
+		shape()
+		switch {
+		case i < lit:
+			p.flat(scaleAlpha(premul(lerpColor(accent, colHot, 0.7*heat)), a))
+			if flashing && up {
+				shape()
+				p.flat(scaleAlpha(rgba(255, 255, 255, 0.65*flash), a))
+			}
+		case flashing:
+			p.flat(scaleAlpha(lerpColor(rgba(255, 255, 255, 0.14), scaleAlpha(premul(accent), 0.6), flash), a))
+		default:
+			p.flat(scaleAlpha(rgba(255, 255, 255, 0.14), a))
+		}
+	}
+
+	// The reading, tabular and right-aligned inside its fixed slot.
+	pct := fmt.Sprintf("%d%%", v)
+	col := colText
+	if v <= 0 {
+		col = colTextMuted
+	}
+	tw := measureTabular(pctFace, pct)
+	drawTabular(p.dst, pctFace, scaleAlpha(col, a), x+pw-padR-tw, midY+w.px(4.5), pct)
+}
+
+// volPillSize is the volume pill's width and height, shared by the painter
+// and the hit test. The reading's slot is sized for "100%" so the pill keeps
+// one width at every volume.
+func (w *LyricsWindow) volPillSize() (pw, h float64) {
+	pctFace := w.fonts.face(semibold, w.px(12.5))
+	iconW := w.px(13) * speakerAspect
+	meterW := lyrVolBars*w.px(3) + (lyrVolBars-1)*w.px(2.2)
+	readW := measureTabular(pctFace, "100%")
+	pw = w.px(11) + iconW + w.px(9) + meterW + w.px(11) + readW + w.px(13)
+	return pw, w.px(30)
 }

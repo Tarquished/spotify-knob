@@ -180,7 +180,8 @@ func run(cfgPath string, verbose, doAuth, noHotkey, statusOnly bool, pasteCode s
 
 	card := osd.New(osdOptions(cfg), log)
 	queueLen := &atomic.Int64{}
-	bridge := osdBridge{card: card, queueLen: queueLen}
+	panelRef := &atomic.Pointer[osd.LyricsWindow]{}
+	bridge := osdBridge{card: card, queueLen: queueLen, panel: panelRef}
 	ctl.SetNotifier(bridge)
 
 	wg.Add(1)
@@ -196,6 +197,7 @@ func run(cfgPath string, verbose, doAuth, noHotkey, statusOnly bool, pasteCode s
 	panelOpts.OnSeek = func(pos time.Duration) { ctl.Seek(context.WithoutCancel(ctx), pos) }
 	panelOpts.OnOpenSpotify = func(uri string) { openInSpotify(uri, log) }
 	panel := osd.NewLyrics(panelOpts, log)
+	panelRef.Store(panel)
 	lyr := newLyricsManager(ctl, panel, card,
 		lyrics.New(filepath.Join(dir, "lyrics"), log), log)
 
@@ -448,6 +450,9 @@ func runPreview(cfgPath string, verbose bool) error {
 type osdBridge struct {
 	card     *osd.OSD
 	queueLen *atomic.Int64
+	// panel is the lyrics panel once it exists. While it is open the volume
+	// shows in its header instead of on the card - one overlay, not two.
+	panel *atomic.Pointer[osd.LyricsWindow]
 }
 
 func osdTrack(np controller.NowPlaying) osd.Track {
@@ -481,6 +486,12 @@ func (b osdBridge) QueueChanged(q []controller.NowPlaying) {
 }
 
 func (b osdBridge) VolumeChanged(volume int, np controller.NowPlaying) {
+	if b.panel != nil {
+		if p := b.panel.Load(); p != nil && p.Visible() {
+			p.ShowVolume(volume)
+			return
+		}
+	}
 	b.card.ShowVolume(volume, osdTrack(np))
 }
 

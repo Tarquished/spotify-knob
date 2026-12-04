@@ -173,6 +173,16 @@ const (
 	// lyrChromeIntro is how long the controls show on their own when the
 	// panel opens, so it is clear they exist before anyone hovers.
 	lyrChromeIntro = 1500 * time.Millisecond
+
+	// lyrVolHold is how long the header's volume pill stays after the last
+	// knob click, lyrVolTau how quickly it eases in and out, and lyrVolFlash
+	// how long a click's direction cue lasts on its meter.
+	lyrVolHold  = 1500 * time.Millisecond
+	lyrVolTau   = 90 * time.Millisecond
+	lyrVolFlash = 420 * time.Millisecond
+
+	// lyrVolBars is how many bars the pill's meter has.
+	lyrVolBars = 12
 )
 
 // zone is what the pointer is over.
@@ -212,15 +222,17 @@ const (
 	lcTrack
 	lcDoc
 	lcConfig
+	lcVolume
 )
 
 type lyricsCmd struct {
-	kind  lyricsCmdKind
-	track LyricsTrack
-	doc   *LyricDoc
-	key   string // track URI the doc belongs to
-	state docState
-	opts  LyricsOptions
+	kind   lyricsCmdKind
+	track  LyricsTrack
+	doc    *LyricDoc
+	key    string // track URI the doc belongs to
+	state  docState
+	opts   LyricsOptions
+	volume int
 }
 
 // LyricsWindow is the panel. Everything except the command channel is touched
@@ -315,6 +327,16 @@ type LyricsWindow struct {
 	hovering    bool
 	lastHover   time.Time
 	chromeLevel float64
+
+	// The header's volume pill: while the panel is open the knob's volume
+	// shows here instead of in a second overlay at the bottom of the screen.
+	// volLevel eases toward 1 for lyrVolHold after the last click; volFrom
+	// and volChangedAt drive that click's direction cue.
+	volValue     int
+	volFrom      int
+	volAt        time.Time
+	volChangedAt time.Time
+	volLevel     float64
 
 	// Cached rasterisation of the panel's mostly-static chrome. See
 	// lyricscache.go.
@@ -420,6 +442,14 @@ func (w *LyricsWindow) Missing(key string) { w.SetDoc(key, nil, docMissing) }
 
 // Failed marks a lookup that broke, as opposed to one that found nothing.
 func (w *LyricsWindow) Failed(key string) { w.SetDoc(key, nil, docFailed) }
+
+// ShowVolume shows the knob's volume in the panel's header, for a moment.
+// The daemon routes volume here instead of to the volume card while the
+// panel is open, so turning the knob does not stack a second overlay on the
+// screen under the one already showing the song.
+func (w *LyricsWindow) ShowVolume(volume int) {
+	w.push(lyricsCmd{kind: lcVolume, volume: volume})
+}
 
 // Reconfigure adopts a reloaded config.
 func (w *LyricsWindow) Reconfigure(opts LyricsOptions) {
@@ -628,6 +658,8 @@ func (w *LyricsWindow) apply(ctx context.Context, c lyricsCmd) {
 		}
 		w.frameDur = w.frameInterval()
 		w.dirty = true
+	case lcVolume:
+		w.setVolume(time.Now(), c.volume)
 	case lcTrack:
 		w.setTrack(ctx, c.track)
 	case lcDoc:
@@ -859,6 +891,8 @@ func (w *LyricsWindow) advance(now time.Time) {
 		w.chromeLevel = chromeTarget
 		w.dirty = true
 	}
+
+	w.easeVolume(now, dt)
 
 	// Keep repainting for the brief windows where something is animating on
 	// its own rather than in response to the playhead: the just-opened
@@ -1239,4 +1273,50 @@ func clipTo(dst *image.RGBA, x, y, w, h float64) *image.RGBA {
 		return dst
 	}
 	return sub
+}
+
+// setVolume takes a knob click's volume. The cue compares against what the
+// pill was already showing; a pill that was not up has nothing to compare
+// against, so it just appears with the new value.
+func (w *LyricsWindow) setVolume(now time.Time, v int) {
+	if w.volLevel > 0.01 && v != w.volValue {
+		w.volFrom, w.volChangedAt = w.volValue, now
+	} else if w.volLevel <= 0.01 {
+		w.volFrom, w.volChangedAt = v, time.Time{}
+	}
+	w.volValue = v
+	w.volAt = now
+	w.dirty = true
+}
+
+// easeVolume moves the pill toward shown or hidden and keeps frames coming
+// while it or a click's cue is animating.
+func (w *LyricsWindow) easeVolume(now time.Time, dt time.Duration) {
+	target := 0.0
+	if !w.volAt.IsZero() && now.Sub(w.volAt) < lyrVolHold {
+		target = 1
+	}
+	switch d := target - w.volLevel; {
+	case w.calm() || math.Abs(d) <= 0.004:
+		if w.volLevel != target {
+			w.volLevel = target
+			w.dirty = true
+		}
+	default:
+		w.volLevel += d * (1 - math.Exp(-float64(dt)/float64(lyrVolTau)))
+		w.dirty = true
+	}
+	if !w.volChangedAt.IsZero() && now.Sub(w.volChangedAt) < lyrVolFlash {
+		w.dirty = true
+	}
+}
+
+// volBarsLit is how many of the pill's bars a volume lights; a non-zero
+// volume always lights one.
+func volBarsLit(v int) int {
+	lit := int(clamp01(float64(v)/100)*lyrVolBars + 0.5)
+	if v > 0 && lit == 0 {
+		lit = 1
+	}
+	return lit
 }

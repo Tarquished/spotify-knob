@@ -16,6 +16,7 @@ package osd
 import (
 	"context"
 	"fmt"
+	"image"
 	"image/color"
 	"log/slog"
 	"math"
@@ -82,6 +83,16 @@ const (
 
 	// flashDur is how long a knob click's direction cue stays on the meter.
 	flashDur = 420 * time.Millisecond
+
+	// rollDur is one odometer roll of the percentage. Shorter than the gap
+	// between clicks on a briskly turned knob, so rolls rarely stack.
+	rollDur = 190 * time.Millisecond
+
+	// slideDur is the track card's cover hand-over.
+	slideDur = 460 * time.Millisecond
+
+	// shimmerPeriod is one sweep of the glint over a loading cover.
+	shimmerPeriod = 1300 * time.Millisecond
 
 	minFPS = 30
 	maxFPS = 360
@@ -179,6 +190,16 @@ type OSD struct {
 	// The last knob click's effect on the meter, for the direction cue.
 	flashFrom, flashTo int
 	flashAt            time.Time
+
+	// The percentage's odometer roll.
+	rollFrom int
+	rollAt   time.Time
+
+	// The track card's cover hand-over.
+	slideFrom *image.RGBA
+	slideAt   time.Time
+	slideDir  Direction
+	holders   placeholderCache
 
 	// Frame cache: what is currently composed in the paint buffer, and what
 	// was last handed to Windows.
@@ -595,9 +616,10 @@ func (o *OSD) apply(e event, ctx context.Context) {
 			if from != to {
 				o.flashFrom, o.flashTo, o.flashAt = from, to, now
 			}
+			o.rollFrom, o.rollAt = o.content.volume, now
 		}
 		if o.ph == hidden {
-			o.flashAt = time.Time{}
+			o.flashAt, o.rollAt = time.Time{}, time.Time{}
 		}
 		o.content.kind = KindVolume
 		o.content.volume = e.volume
@@ -626,6 +648,10 @@ func (o *OSD) apply(e event, ctx context.Context) {
 		if o.opts.HideFullscreen && o.ph == hidden && fullscreenActive() {
 			return
 		}
+		// The outgoing cover, if the card still knows what was playing: it is
+		// on screen, or the song it last showed cannot have ended yet.
+		oldArt, oldAccent := o.content.art, o.content.accent
+		fresh := o.ph != hidden || o.songStillPlaying(now)
 		o.content.kind = KindTrack
 		o.content.dir = e.dir
 		o.content.pending = e.pending
@@ -634,6 +660,21 @@ func (o *OSD) apply(e event, ctx context.Context) {
 		o.setArt(ctx, e.track.ArtURL)
 		o.setTiming(e.track)
 		o.holdUntil = now.Add(o.opts.TrackHold)
+
+		// The cover hands over in the direction of the skip: next pushes the
+		// old record out to the left, previous brings the last one back in
+		// from the left. Only when the cover actually changes - two songs off
+		// one album keep their cover still.
+		o.slideAt = time.Time{}
+		if fresh && (oldArt == nil || oldArt != o.content.art) && (oldArt != nil || o.content.art != nil) {
+			o.slideFrom = o.coverImage(oldArt, oldAccent)
+			o.slideDir, o.slideAt = e.dir, now
+			if o.content.art != nil {
+				// A cover already in hand slides in whole; fading it in as
+				// well would show the placeholder through it mid-slide.
+				o.artFadeStart = time.Time{}
+			}
+		}
 	}
 
 	switch o.ph {
@@ -809,6 +850,41 @@ func (o *OSD) advance(now time.Time) (frameState, transform, bool) {
 		}
 	}
 
+	if !o.rollAt.IsZero() && st.kind == KindVolume {
+		if p := progress(now, o.rollAt, rollDur); p < 1 {
+			st.roll, st.rollFrom = p, o.rollFrom
+		} else {
+			o.rollAt = time.Time{}
+		}
+	}
+	if st.roll == 0 && o.rollAt.IsZero() {
+		st.roll = 1
+	}
+
+	if !o.slideAt.IsZero() && st.kind == KindTrack {
+		if p := progress(now, o.slideAt, slideDur); p < 1 {
+			st.slide, st.slideFrom, st.slideDir = p, o.slideFrom, o.slideDir
+		} else {
+			o.slideAt, o.slideFrom = time.Time{}, nil
+		}
+	}
+	if st.slideFrom == nil {
+		st.slide = 1
+	}
+
+	if st.kind == KindPeek {
+		st.peekFrom = peekWindow(o.selected, len(o.queue))
+		end := min(st.peekFrom+peekRows, len(o.queue))
+		for i := st.peekFrom; i < end; i++ {
+			if st.queueArt[i] == nil {
+				// Something is still loading: run the shimmer.
+				st.shimmer = math.Mod(float64(now.UnixMilli()), float64(shimmerPeriod/time.Millisecond)) /
+					float64(shimmerPeriod/time.Millisecond)
+				break
+			}
+		}
+	}
+
 	st.artFade = 1
 	if st.art != nil && !o.artFadeStart.IsZero() {
 		st.artFade = easeOutQuint(progress(now, o.artFadeStart, artFade))
@@ -870,4 +946,42 @@ func easeInQuad(t float64) float64 {
 // it, so an interrupted fade-out can resume from exactly where it is.
 func easeInverseEnter(opacity float64) float64 {
 	return 1 - math.Pow(1-clamp01(opacity), 1.0/5.0)
+}
+
+// songStillPlaying reports whether the song the card last heard about can
+// still be the one playing: its known length has not run out since. That is
+// what lets a skip slide the previous cover out even when the card was not
+// on screen, without ever sliding out a song that ended long ago.
+func (o *OSD) songStillPlaying(now time.Time) bool {
+	if o.curDuration <= 0 || o.curPositionAt.IsZero() {
+		return false
+	}
+	pos := o.curPosition
+	if o.curPlaying {
+		pos += now.Sub(o.curPositionAt)
+	}
+	return pos < o.curDuration && now.Sub(o.curPositionAt) < 15*time.Minute
+}
+
+// coverImage is what the card shows as a cover for art: the image itself, or
+// the record-shaped placeholder in accent while it is missing.
+func (o *OSD) coverImage(art *artwork, accent color.RGBA) *image.RGBA {
+	if art != nil && art.img != nil {
+		return art.img
+	}
+	if accent.A == 0 {
+		accent = colAccentFallback
+	}
+	return o.holders.get(int(o.layout.artSize), accent)
+}
+
+// peekWindow is the first queue row on screen for a selection. The list
+// scrolls so the selection never sits on the last visible row while there
+// is more below it - one row of what is coming always shows.
+func peekWindow(selected, n int) int {
+	if n <= peekRows {
+		return 0
+	}
+	start := selected - (peekRows - 2)
+	return max(0, min(start, n-peekRows))
 }
