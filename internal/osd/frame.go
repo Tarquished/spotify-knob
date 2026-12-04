@@ -60,6 +60,13 @@ type frameState struct {
 	queueArt  []*artwork // resolved covers, same length as queue
 	selected  int        // highlighted row in the peek card
 	artLoaded int        // how many row covers have arrived, for the frame cache
+
+	// The meter's direction cue: segments [flashFrom, flashTo) just lit up
+	// (flashTo > flashFrom) or segments [flashTo, flashFrom) just went out
+	// (flashTo < flashFrom), with flash fading 1 -> 0 after the knob click.
+	flash     float64
+	flashFrom int
+	flashTo   int
 }
 
 // contentKey identifies a rendered card, so an unchanged one is not redrawn.
@@ -81,6 +88,9 @@ type contentKey struct {
 	queueRev  int
 	selected  int
 	artLoaded int
+	flash     int
+	flashFrom int
+	flashTo   int
 }
 
 func (st frameState) key(barPx, cardPx float64, rev int) contentKey {
@@ -104,6 +114,9 @@ func (st frameState) key(barPx, cardPx float64, rev int) contentKey {
 		queueRev:  rev,
 		selected:  st.selected,
 		artLoaded: st.artLoaded,
+		flash:     int(st.flash * 48),
+		flashFrom: st.flashFrom,
+		flashTo:   st.flashTo,
 	}
 }
 
@@ -146,7 +159,11 @@ func (o *OSD) renderFrame(st frameState) {
 	}
 	p.begin(cx, cy, cw, ch)
 	p.roundRect(cx, cy, cw, ch, rad)
-	p.radial(haloX, haloY, haloR, scaleAlpha(premul(accent), 0.24))
+	halo := 0.24
+	if st.kind == KindVolume && st.volume == 0 {
+		halo = 0.10 // muted: the card goes quiet with the sound
+	}
+	p.radial(haloX, haloY, haloR, scaleAlpha(premul(accent), halo))
 
 	// Hairline border separates the card from bright backgrounds.
 	p.begin(cx, cy, cw, ch)
@@ -169,13 +186,13 @@ func (o *OSD) renderFrame(st frameState) {
 	switch st.kind {
 	case KindVolume:
 		o.drawVolume(st, accent, cy)
-		o.drawProgress(st, accent, cx, cy, cw, ch)
+		o.drawProgress(st, accent, cx, cy, cw, ch, false)
 	case KindTrack:
 		o.drawTrack(st, accent, cy)
-		o.drawProgress(st, accent, cx, cy, cw, ch)
+		o.drawProgress(st, accent, cx, cy, cw, ch, true)
 	case KindNotice:
 		o.drawNotice(st, accent, cy)
-		o.drawProgress(st, accent, cx, cy, cw, ch)
+		o.drawProgress(st, accent, cx, cy, cw, ch, true)
 	case KindPeek:
 		o.drawPeek(st, accent, cx, cy, cw)
 	}
@@ -189,27 +206,48 @@ func (o *OSD) renderFrame(st frameState) {
 // rail with a bright cap at the playhead, on its own line under the content.
 // It still cannot be confused with the volume meter above it: that one is
 // segmented, sits in the text column, and has no cap.
-func (o *OSD) drawProgress(st frameState, accent color.RGBA, cx, cy, cw, ch float64) {
+//
+// lead says whether the row is the card's subject. On the track card it is:
+// the song just changed, so where it is matters. On the volume card it is
+// not, and two accent-coloured bars stacked on top of each other made the
+// eye ask which one was the volume. There the row steps back - neutral white
+// instead of the accent, no glow, quieter clocks - and the meter is the only
+// accent-coloured thing in the text column.
+func (o *OSD) drawProgress(st frameState, accent color.RGBA, cx, cy, cw, ch float64, lead bool) {
 	l := o.layout
 	p := o.paint
 	face := o.fonts.face(regular, l.px(10.5))
-
-	// The clock column is at least as wide as a four-character time even when
-	// there is nothing to put in it, so the rail's ends never move: not as the
-	// digits tick over, and not when a track's length finally arrives.
-	known := st.total > 0
-	colW := measure(face, "0:00")
 	midY := cy + ch - l.progressUp
 
-	if known {
-		elapsed, total := formatClock(st.elapsed), formatClock(st.total)
-		totalW := measure(face, total)
-		colW = math.Max(colW, math.Max(measure(face, elapsed), totalW))
-
-		baseline := midY + l.px(3.8)
-		drawText(p.dst, face, colTextMuted, cx+l.progressPad, baseline, elapsed)
-		drawText(p.dst, face, colTextMuted, cx+cw-l.progressPad-totalW, baseline, total)
+	if st.total <= 0 {
+		// Spotify has not said how long this is. An empty rail between two
+		// missing clocks looked like something had failed to load; a faint
+		// hairline across the row reads as the card's footer instead, and
+		// still keeps the row from being a gap.
+		hx := cx + l.progressPad
+		hw := cw - 2*l.progressPad
+		hh := math.Max(1, l.px(1))
+		p.begin(hx, midY-hh/2, hw, hh)
+		p.roundRect(hx, midY-hh/2, hw, hh, hh/2)
+		p.flat(rgba(255, 255, 255, 0.07))
+		return
 	}
+
+	clockCol := colTextMuted
+	if !lead {
+		clockCol = rgba(255, 255, 255, 0.36)
+	}
+
+	// The clock column is at least as wide as a four-character time, so the
+	// rail's ends never move, and the clocks use tabular digits so the
+	// elapsed time does not shuffle sideways as it ticks.
+	elapsed, total := formatClock(st.elapsed), formatClock(st.total)
+	totalW := measureTabular(face, total)
+	colW := math.Max(measureTabular(face, "0:00"), math.Max(measureTabular(face, elapsed), totalW))
+
+	baseline := midY + l.px(3.8)
+	drawTabular(p.dst, face, clockCol, cx+l.progressPad, baseline, elapsed)
+	drawTabular(p.dst, face, clockCol, cx+cw-l.progressPad-totalW, baseline, total)
 
 	h := l.progressH
 	rad := h / 2
@@ -224,15 +262,24 @@ func (o *OSD) drawProgress(st frameState, accent color.RGBA, cx, cy, cw, ch floa
 	p.roundRect(x, y, w, h, rad)
 	p.flat(colProgress)
 
-	if !known {
-		// An empty rail, which is the truth: Spotify has not told us how long
-		// this is. Better than a blank strip where the row should be.
-		return
-	}
-
 	// The fill never gets shorter than its own end caps, so a track that has
 	// just started still reads as a dot at the left rather than a sliver.
 	fw := math.Max(w*clamp01(st.progress), h)
+	capR := l.progressCap
+	capX := math.Min(math.Max(x+fw, x+capR), x+w-capR)
+
+	if !lead {
+		p.begin(x, y, fw, h)
+		p.roundRect(x, y, fw, h, rad)
+		p.flat(rgba(255, 255, 255, 0.26))
+
+		r := capR * 0.8
+		p.begin(capX-r, midY-r, r*2, r*2)
+		p.circle(capX, midY, r)
+		p.flat(rgba(255, 255, 255, 0.62))
+		return
+	}
+
 	p.begin(x, y, fw, h)
 	p.roundRect(x, y, fw, h, rad)
 	p.linear(x, 0, x+w, 0, scaleAlpha(premul(accent), 0.7), premul(lighten(accent, 0.25)))
@@ -240,8 +287,6 @@ func (o *OSD) drawProgress(st frameState, accent color.RGBA, cx, cy, cw, ch floa
 	// The cap is what makes this read as a playhead. A soft accent glow under
 	// a small white disc: the only pure white on the card, so the eye finds
 	// the position before it reads either clock.
-	capR := l.progressCap
-	capX := math.Min(math.Max(x+fw, x+capR), x+w-capR)
 	glowR := capR * 2.8
 	p.begin(capX-glowR, midY-glowR, glowR*2, glowR*2)
 	p.circle(capX, midY, glowR)
@@ -337,10 +382,24 @@ func (o *OSD) drawThumb(art *artwork, accent color.RGBA, x, y float64) {
 			scaleAlpha(premul(accent), 0.34), scaleAlpha(premul(accent), 0.14))
 	}
 
+	coverEdge(p, x, y, size, rad)
+}
+
+// coverEdge is the outline every cover gets, here and in the lyrics panel: a
+// light hairline on the outside and a dark one just inside it. Whichever the
+// cover's own edge is - a black sleeve, a white one - one of the two
+// contrasts with it, so the cover always reads as a picture with an edge
+// rather than dissolving into the card or punching a hole in it.
+func coverEdge(p *painter, x, y, size, rad float64) {
 	p.begin(x, y, size, size)
 	p.roundRect(x, y, size, size, rad)
 	p.roundRectRev(x+1, y+1, size-2, size-2, rad-1)
 	p.flat(colArtEdge)
+
+	p.begin(x, y, size, size)
+	p.roundRect(x+1, y+1, size-2, size-2, rad-1)
+	p.roundRectRev(x+2, y+2, size-4, size-4, rad-2)
+	p.flat(rgba(0, 0, 0, 0.18))
 }
 
 // drawArtwork paints the cover, or a record-shaped placeholder in its accent
@@ -354,6 +413,10 @@ func (o *OSD) drawArtwork(st frameState, accent color.RGBA, x, y float64) {
 		p.begin(x, y, size, size)
 		p.roundRect(x, y, size, size, l.artRadius)
 	}
+
+	// A soft shadow just under the cover lifts it off the card, so it sits
+	// there as an object rather than a printed square.
+	p.blitMask(o.artShadowMask(x, y+l.px(3), size, l.artRadius), rgba(0, 0, 0, 0.42))
 
 	if st.art != nil && st.art.img != nil && st.artFade > 0 {
 		// Base plate first: while the cover fades in, it fades in over
@@ -385,14 +448,10 @@ func (o *OSD) drawArtwork(st frameState, accent color.RGBA, x, y float64) {
 	o.artEdge(x, y, size)
 }
 
-// artEdge outlines the cover so a dark album does not dissolve into the card.
+// artEdge outlines the cover so it neither dissolves into the card nor
+// punches a hole in it.
 func (o *OSD) artEdge(x, y, size float64) {
-	p := o.paint
-	rad := o.layout.artRadius
-	p.begin(x, y, size, size)
-	p.roundRect(x, y, size, size, rad)
-	p.roundRectRev(x+1, y+1, size-2, size-2, rad-1)
-	p.flat(colArtEdge)
+	coverEdge(o.paint, x, y, size, o.layout.artRadius)
 }
 
 func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
@@ -403,20 +462,31 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 	pctFace := fs.face(semibold, l.px(21))
 	titleFace := fs.face(semibold, l.px(14.5))
 	artistFace := fs.face(regular, l.px(12))
-
-	pct := fmt.Sprintf("%d%%", st.volume)
-	pctW := measure(pctFace, pct)
 	baseline := cy + l.px(43)
+	muted := st.volume <= 0
 
-	// Percentage is the anchor: right-aligned, sharing a baseline with the
-	// track title so the row reads as one line.
-	drawText(p.dst, pctFace, colText, l.contentR-pctW, baseline, pct)
+	// The reading is the anchor: right-aligned, sharing a baseline with the
+	// track title so the row reads as one line. Tabular digits, so turning
+	// the knob changes the digits and nothing else - "45%" and "50%" end in
+	// the same place and start in the same place. At zero it is a muted
+	// speaker instead of "0%", which looked like any other low volume.
+	var readW float64
+	if muted {
+		s := l.px(19)
+		readW = s * speakerAspect
+		speakerMuted(p, l.contentR-readW, baseline-s*0.9, s)
+		p.flat(colTextMuted)
+	} else {
+		pct := fmt.Sprintf("%d%%", st.volume)
+		readW = measureTabular(pctFace, pct)
+		drawTabular(p.dst, pctFace, colText, l.contentR-readW, baseline, pct)
+	}
 
 	title := st.title
 	if title == "" {
 		title = "Spotify"
 	}
-	titleMax := l.contentW - pctW - l.px(14)
+	titleMax := l.contentW - readW - l.px(14)
 	drawText(p.dst, titleFace, colText, l.textX, baseline, truncate(titleFace, title, titleMax))
 
 	if st.artist != "" {
@@ -429,7 +499,7 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 
 	// A segmented meter, not another bar. One segment per knob click, which
 	// both ties the reading to the physical control and makes it impossible
-	// to confuse with the continuous progress hairline along the card edge.
+	// to confuse with the progress row under it.
 	n := l.barSegments
 	segW := (barW - l.barGap*float64(n-1)) / float64(n)
 	segRad := l.px(1.5)
@@ -445,18 +515,78 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 			scaleAlpha(premul(accent), 0.4))
 	}
 
+	track := colBarTrack
+	if muted {
+		track = rgba(255, 255, 255, 0.07) // the whole meter steps back
+	}
+
+	// The direction cue. Turning up, the segments that click just lit carry
+	// a white sheen that fades; turning down, the ones that just went out
+	// keep a ghost of the accent that fades. Either way the eye lands on the
+	// end of the meter that moved, and which way it moved.
+	up := st.flashTo > st.flashFrom
+	lo, hi := min(st.flashFrom, st.flashTo), max(st.flashFrom, st.flashTo)
+
 	for i := 0; i < n; i++ {
 		x := l.textX + float64(i)*(segW+l.barGap)
+		flashing := st.flash > 0 && i >= lo && i < hi
 		p.begin(x, barY, segW, l.barH)
 		p.roundRect(x, barY, segW, l.barH, segRad)
-		if i < lit {
+		switch {
+		case i < lit:
 			// Gradient across the whole run, so the meter reads as one object.
 			p.linear(l.textX, 0, l.textX+barW, 0,
 				premul(accent), premul(lighten(accent, 0.3)))
-		} else {
-			p.flat(colBarTrack)
+			if flashing && up {
+				p.begin(x, barY, segW, l.barH)
+				p.roundRect(x, barY, segW, l.barH, segRad)
+				p.flat(rgba(255, 255, 255, 0.6*st.flash))
+			}
+		case flashing && !up:
+			p.flat(lerpColor(track, scaleAlpha(premul(accent), 0.55), st.flash))
+		default:
+			p.flat(track)
 		}
 	}
+}
+
+// speakerAspect is the muted speaker glyph's width as a multiple of its
+// height.
+const speakerAspect = 1.3
+
+// speakerMuted adds a speaker with a cross beside it to the painter's path,
+// s tall with its top-left corner at (x, y): the universal "muted" mark.
+func speakerMuted(p *painter, x, y, s float64) {
+	p.begin(x, y, s*speakerAspect, s)
+
+	// Body and cone as one outline: a small box with a flared front.
+	p.polygon(
+		x, y+s*0.34,
+		x+s*0.24, y+s*0.34,
+		x+s*0.56, y+s*0.06,
+		x+s*0.56, y+s*0.94,
+		x+s*0.24, y+s*0.66,
+		x, y+s*0.66,
+	)
+
+	// The cross, two bars at 45 degrees, centred to the speaker's right.
+	cx, cy := x+s*1.04, y+s*0.5
+	arm := s * 0.19
+	t := s * 0.055 // half the stroke width
+	bar := func(dx, dy float64) {
+		// A quad from (cx-dx, cy-dy) to (cx+dx, cy+dy), t either side.
+		nx, ny := -dy, dx
+		ln := math.Hypot(nx, ny)
+		nx, ny = nx/ln*t, ny/ln*t
+		p.polygon(
+			cx-dx+nx, cy-dy+ny,
+			cx+dx+nx, cy+dy+ny,
+			cx+dx-nx, cy+dy-ny,
+			cx-dx-nx, cy-dy-ny,
+		)
+	}
+	bar(arm, arm)
+	bar(arm, -arm)
 }
 
 func (o *OSD) drawTrack(st frameState, accent color.RGBA, cy float64) {

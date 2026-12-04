@@ -186,13 +186,22 @@ Semua timing gesture-nya satu state machine di [`cmd/spotify-knob/knob.go`](cmd/
 
 Volume digambar sebagai **meter bersegmen** — satu segmen per klik knob, dua puluh segmen penuh, dan cuma selebar kolom teks. Progress lagu bentuknya beda jauh: **rel menerus** selebar kartu, punya jam di kiri-kanan, dan punya kepala putih di posisi pemutaran. Versi paling awal dua-duanya bar horizontal berujung bulat dan gampang ketuker; sekarang bahkan panjang, posisi, dan isinya beda.
 
+Tapi bentuk doang ternyata belum cukup: dua-duanya masih warna aksen dan numpuk atas-bawah, jadi sekilas mata masih nanya "yang volume yang mana?". Sekarang yang jadi subjek kartunya yang nyala. Di kartu volume, meternya satu-satunya benda berwarna aksen; baris progress mundur jadi putih netral tanpa glow, kepalanya lebih kecil, jamnya lebih redup. Di kartu ganti lagu kebalikannya: progress-nya tampil penuh warna aksen.
+
+### Kartu volume
+
+- **Arah putaran keliatan.** Pas kartu udah tampil dan knob diputer lagi, segmen yang barusan nyala dapet kilau putih yang pudar dalam ~0,4 detik; kalau diputer turun, segmen yang barusan mati nyisain bayangan warna aksen yang pudar. Mata langsung jatuh ke ujung meter yang berubah, dan tau arahnya. Nggak muncul pas kartu baru nongol, karena volume terakhir yang kartu inget bisa aja udah basi (diubah dari app Spotify).
+- **Mute keliatan mute.** Volume 0 bukan "0%" lagi, tapi ikon speaker dicoret. Meternya ikut redup dan glow cover di belakang kartu dikecilin, jadi kartunya ikut "diem".
+- **Angkanya nggak goyang.** Persen dan jam progress pakai digit selebar sama (kayak tabular figures), jadi pas knob diputer cepet yang berubah cuma digitnya; "45%" dan "50%" mulai dan selesai di posisi yang sama.
+- **Cover sama kayak di panel lirik.** Bayangan halus di bawah cover, plus garis tepi terang di luar dan gelap di dalam. Cover gelap nggak tenggelam ke kartu, cover putih nggak keliatan kayak lubang. Dua tempat itu pakai fungsi yang sama, jadi nggak bisa beda sendiri.
+
 ### Progress lagu
 
 Satu baris sendiri di bawah konten kartu: waktu berjalan di kiri, rel setebal 4px di tengah, durasi total di kanan, plus kepala putih kecil di posisi pemutaran. Kepala itu satu-satunya putih murni di kartu, jadi mata nemu posisinya duluan sebelum baca angkanya.
 
 Sebelumnya ini cuma garis rambut 2px yang nempel di tepi bawah kartu. Akurat, tapi kekecilan sampai gampang kelewat — makanya kartunya ditinggiin dari 100 ke 116px supaya baris ini punya ruang sendiri, bukan nebeng di tepi.
 
-Kolom jamnya dikunci selebar `0:00` minimal, jadi ujung relnya nggak geser-geser tiap detik pas digitnya ganti, dan nggak lompat pas durasi lagunya baru dateng. Kalau Spotify belum ngasih tahu panjang lagunya (misal pas kartu masih nunggu detail lagu baru), yang digambar cuma rel kosong tanpa jam — jujur, dan kartunya nggak jadi bolong.
+Kolom jamnya dikunci selebar `0:00` minimal, jadi ujung relnya nggak geser-geser tiap detik pas digitnya ganti, dan nggak lompat pas durasi lagunya baru dateng. Kalau Spotify belum ngasih tahu panjang lagunya (misal pas kartu masih nunggu detail lagu baru), yang digambar cuma garis rambut tipis selebar baris itu. Dulu rel kosong di antara dua jam yang hilang, dan itu keliatan kayak ada yang gagal dimuat; garis tipis kebaca sebagai footer kartu, dan barisnya tetep nggak bolong.
 
 Lagu yang baru dipindah selalu mulai dari nol — riwayat lagu nyimpen posisi terakhirnya, dan menampilkan itu bakal bikin lagu yang baru mulai kelihatan seperti nyambung di tengah. Posisinya nggak ditanyain ke Spotify tiap frame — daemon nyimpen bacaan terakhir plus waktunya, terus kartunya ekstrapolasi sendiri. Di-quantize ke pixel dan ke detik, jadi lagu 3 menit cuma bikin frame digambar ulang sekitar dua kali per detik.
 
@@ -553,6 +562,7 @@ Yang dicover:
 - **Kontrol header** — muncul pas di-hover, tetap ada sebentar setelah kursor keluar, lalu hilang; mode calm langsung nyala tanpa animasi
 - **Titik intro** — penuh di awal intro, setengah pudar setengah detik sebelum baris pertama, hilang begitu nyanyi mulai, dan nggak muncul buat intro sependek 1 detik
 - **Ambient cover terang** — cover putih jadi latar gelap, nggak terang
+- **Kartu volume** — klik waktu kartu udah tampil nandain segmen yang berubah dan arahnya (45%→50% = segmen 9→10, turun ke 40% = 10→8), cue-nya hilang sendiri setelah ~0,4 detik, nggak muncul pas kartu baru nongol atau volumenya sama; pemetaan volume ke segmen (1% tetap nyalain satu segmen); digit tabular bikin semua angka dua digit sama lebarnya; kartu mute beda dari kartu 1%
 - **Config** — BOM dari Notepad ditoleransi, UTF-16 ditolak dengan pesan yang jelas, key yang absen tetep pakai default
 - **Riwayat lagu** — mundur berkali-kali jalan beneran, cabang baru ngebuang riwayat di depannya, dan ada batas maksimal
 - **Warna aksen** — nolak background gelap, jatuh ke hijau Spotify kalau cover-nya monokrom

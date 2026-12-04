@@ -172,3 +172,51 @@ func measureTracked(f font.Face, s string, tracking float64) float64 {
 	}
 	return w
 }
+
+// digitCell is the advance every digit gets in tabular text: the widest
+// digit's, so no digit is squeezed.
+func digitCell(f font.Face) float64 {
+	w := 0.0
+	for d := '0'; d <= '9'; d++ {
+		w = max(w, measure(f, string(d)))
+	}
+	return w
+}
+
+// measureTabular is the width drawTabular will take for s.
+func measureTabular(f font.Face, s string) float64 {
+	if f == nil {
+		return 0
+	}
+	cell := digitCell(f)
+	w := 0.0
+	for _, r := range s {
+		if r >= '0' && r <= '9' {
+			w += cell
+		} else {
+			w += measure(f, string(r))
+		}
+	}
+	return w
+}
+
+// drawTabular renders s with every digit in a cell of the same width, the
+// way tabular figures work. A number that changes while it is on screen - a
+// volume being turned, a clock ticking - then changes only in its digits;
+// the rest of it stays put instead of shuffling sideways with each value.
+func drawTabular(dst *image.RGBA, f font.Face, col color.Color, x, y float64, s string) {
+	if f == nil {
+		return
+	}
+	cell := digitCell(f)
+	for _, r := range s {
+		g := string(r)
+		if r >= '0' && r <= '9' {
+			drawText(dst, f, col, x+(cell-measure(f, g))/2, y, g)
+			x += cell
+			continue
+		}
+		drawText(dst, f, col, x, y, g)
+		x += measure(f, g)
+	}
+}

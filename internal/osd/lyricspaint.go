@@ -334,16 +334,7 @@ func (w *LyricsWindow) drawCover(x, y, size float64, accent color.RGBA) {
 		p.circle(x+size/2, y+size/2, r)
 		p.flat(rgba(255, 255, 255, 0.20))
 	}
-	p.begin(x, y, size, size)
-	p.roundRect(x, y, size, size, rad)
-	p.roundRectRev(x+1, y+1, size-2, size-2, rad-1)
-	p.flat(colArtEdge)
-	// An inner dark hairline under the light one: whichever the cover is,
-	// one of the two contrasts with its edge pixels.
-	p.begin(x, y, size, size)
-	p.roundRect(x+1, y+1, size-2, size-2, rad-1)
-	p.roundRectRev(x+2, y+2, size-4, size-4, rad-2)
-	p.flat(rgba(0, 0, 0, 0.18))
+	coverEdge(p, x, y, size, rad) // same outline as the volume card's cover
 
 	if w.coverHot {
 		p.begin(x, y, size, size)

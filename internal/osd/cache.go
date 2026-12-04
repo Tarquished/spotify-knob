@@ -71,3 +71,21 @@ func (o *OSD) barGlowMask(x, y, w, h, rad float64) *image.Alpha {
 		})
 	})
 }
+
+// artShadowMask is the soft shadow under the cover, the same treatment the
+// lyrics panel gives its thumbnail so the two read as one design.
+func (o *OSD) artShadowMask(x, y, size, rad float64) *image.Alpha {
+	l := o.layout
+	radius := max(1, int(l.px(5)))
+	return o.artShadow.get(newMaskKey(x, y, size, rad), func() *image.Alpha {
+		spread := radius*3 + 2
+		bounds := image.Rect(
+			int(x)-spread, int(y)-spread,
+			int(x+size)+spread, int(y+size)+spread,
+		).Intersect(image.Rect(0, 0, int(l.canvasW), int(l.canvasH)))
+
+		return blurredMask(bounds, radius, func(r *vector.Rasterizer, ox, oy float32) {
+			roundRect(r, float32(x)-ox, float32(y)-oy, float32(size), float32(size), float32(rad))
+		})
+	})
+}

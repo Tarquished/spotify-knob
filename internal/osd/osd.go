@@ -80,6 +80,9 @@ const (
 	// the bar takes the same wall-clock time to settle at 60 or 240 Hz.
 	barTau = 55 * time.Millisecond
 
+	// flashDur is how long a knob click's direction cue stays on the meter.
+	flashDur = 420 * time.Millisecond
+
 	minFPS = 30
 	maxFPS = 360
 
@@ -169,8 +172,13 @@ type OSD struct {
 	frameDur    time.Duration
 	needRebuild bool
 
-	shadow  maskCache
-	barGlow maskCache
+	shadow    maskCache
+	barGlow   maskCache
+	artShadow maskCache
+
+	// The last knob click's effect on the meter, for the direction cue.
+	flashFrom, flashTo int
+	flashAt            time.Time
 
 	// Frame cache: what is currently composed in the paint buffer, and what
 	// was last handed to Windows.
@@ -577,6 +585,20 @@ func (o *OSD) apply(e event, ctx context.Context) {
 		if o.opts.HideFullscreen && o.ph == hidden && fullscreenActive() {
 			return
 		}
+		// A click while the volume card is already up gets a direction cue:
+		// the segment it lit flashes, or the one it put out leaves a ghost.
+		// Not on the card's first appearance - the volume it last showed may
+		// be stale by then, changed from the Spotify app in between.
+		if o.ph != hidden && o.content.kind == KindVolume && e.volume != o.content.volume {
+			from := o.layout.litSegments(o.content.volume)
+			to := o.layout.litSegments(e.volume)
+			if from != to {
+				o.flashFrom, o.flashTo, o.flashAt = from, to, now
+			}
+		}
+		if o.ph == hidden {
+			o.flashAt = time.Time{}
+		}
 		o.content.kind = KindVolume
 		o.content.volume = e.volume
 		o.content.pending = false
@@ -665,7 +687,7 @@ func (o *OSD) applyConfig(opts Options) {
 	o.layout = newLayout(opts.Scale*displayScale(), opts.Position)
 	o.paint = newPainter(int(o.layout.canvasW), int(o.layout.canvasH))
 	o.art = newArtCache(int(o.layout.artSize), int(o.layout.peekThumb))
-	o.shadow, o.barGlow = maskCache{}, maskCache{}
+	o.shadow, o.barGlow, o.artShadow = maskCache{}, maskCache{}, maskCache{}
 	o.content.art = nil
 	o.wantURL = ""
 	o.needRebuild = true
@@ -775,6 +797,16 @@ func (o *OSD) advance(now time.Time) (frameState, transform, bool) {
 			}
 		}
 		st.artLoaded = loaded
+	}
+
+	if !o.flashAt.IsZero() && st.kind == KindVolume {
+		if p := progress(now, o.flashAt, flashDur); p < 1 {
+			u := 1 - p
+			st.flash = u * u // quick to fade, soft at the tail
+			st.flashFrom, st.flashTo = o.flashFrom, o.flashTo
+		} else {
+			o.flashAt = time.Time{}
+		}
 	}
 
 	st.artFade = 1

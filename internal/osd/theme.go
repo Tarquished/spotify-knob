@@ -170,3 +170,14 @@ func (l layout) cardTop(h float64) float64 {
 func (l layout) cardBottom() float64 { return l.cardY + l.maxCardH }
 
 func (l layout) px(v float64) float64 { return v * l.scale }
+
+// litSegments is how many meter segments a volume lights. A non-zero volume
+// always lights at least one, so it can never read as muted.
+func (l layout) litSegments(volume int) int {
+	n := l.barSegments
+	lit := int(clamp01(float64(volume)/100)*float64(n) + 0.5)
+	if volume > 0 && lit == 0 {
+		lit = 1
+	}
+	return lit
+}

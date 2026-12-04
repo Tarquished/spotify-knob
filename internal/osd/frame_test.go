@@ -139,6 +139,26 @@ func TestRenderSamples(t *testing.T) {
 			artist: "Some Artist, Another Artist, A Third One",
 			art:    art, accent: art.accent, artFade: 1,
 		}},
+		{"volume-muted", frameState{
+			kind: KindVolume, volume: 0, bar: 0, progress: 0.36,
+			elapsed: 114 * time.Second, total: 318 * time.Second,
+			title: "Weird Fishes / Arpeggi", artist: "Radiohead",
+			art: art, accent: art.accent, artFade: 1,
+		}},
+		{"volume-turning-up", frameState{
+			kind: KindVolume, volume: 50, bar: 0.5, progress: 0.36,
+			elapsed: 114 * time.Second, total: 318 * time.Second,
+			title: "Weird Fishes / Arpeggi", artist: "Radiohead",
+			art: art, accent: art.accent, artFade: 1,
+			flash: 0.8, flashFrom: 9, flashTo: 10,
+		}},
+		{"volume-turning-down", frameState{
+			kind: KindVolume, volume: 40, bar: 0.4, progress: 0.36,
+			elapsed: 114 * time.Second, total: 318 * time.Second,
+			title: "Weird Fishes / Arpeggi", artist: "Radiohead",
+			art: art, accent: art.accent, artFade: 1,
+			flash: 0.8, flashFrom: 9, flashTo: 8,
+		}},
 		{"volume-no-art", frameState{
 			kind: KindVolume, volume: 65, bar: 0.65,
 			title: "Midnight City", artist: "M83",
