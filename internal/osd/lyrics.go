@@ -162,6 +162,17 @@ const (
 	// and the nearest line) have to be before the gap counts as instrumental
 	// rather than an ordinary breath between lines. See inLongGap.
 	lyrLongGap = 8 * time.Second
+
+	// lyrChromeLinger is how long the header's controls stay up after the
+	// pointer leaves the panel, so they do not vanish the instant the mouse
+	// slips past an edge on its way to them. lyrChromeTau is how quickly
+	// they fade either way.
+	lyrChromeLinger = 900 * time.Millisecond
+	lyrChromeTau    = 120 * time.Millisecond
+
+	// lyrChromeIntro is how long the controls show on their own when the
+	// panel opens, so it is clear they exist before anyone hovers.
+	lyrChromeIntro = 1500 * time.Millisecond
 )
 
 // zone is what the pointer is over.
@@ -295,6 +306,15 @@ type LyricsWindow struct {
 	// target instead of easing there - set when a new song's words arrive,
 	// so they appear in place rather than visibly sliding into it.
 	snapScroll bool
+
+	// The header's controls and the resize grip only show while the pointer
+	// is over the panel. hovering is read from the real cursor once a frame
+	// in Run (kept out of advance so tests can set it), lastHover is the
+	// last moment it was true, and chromeLevel eases toward showing (1) or
+	// hidden (0) from there - see lyrChromeLinger.
+	hovering    bool
+	lastHover   time.Time
+	chromeLevel float64
 
 	// Cached rasterisation of the panel's mostly-static chrome. See
 	// lyricscache.go.
@@ -489,6 +509,7 @@ func (w *LyricsWindow) Run(ctx context.Context) error {
 		}
 
 		now := time.Now()
+		w.hovering = w.pointerOver()
 		w.advance(now)
 		if w.dirty {
 			w.render()
@@ -672,6 +693,16 @@ func (w *LyricsWindow) resume(now time.Time) {
 	w.scrollTo = w.clampScroll(w.anchorFor(w.active))
 	w.scroll = w.scrollTo
 	w.openedAt = now
+	// Show the controls for a moment on opening - lastHover in the future
+	// keeps them up for lyrChromeIntro plus the usual linger - so it is
+	// clear they exist before anyone thinks to hover.
+	w.lastHover = now.Add(lyrChromeIntro)
+}
+
+// pointerOver reports whether the cursor is over the panel's window.
+func (w *LyricsWindow) pointerOver() bool {
+	x, y := cursorPos()
+	return x >= w.win.x && x < w.win.x+w.win.w && y >= w.win.y && y < w.win.y+w.win.h
 }
 
 func (w *LyricsWindow) close() {
@@ -806,6 +837,29 @@ func (w *LyricsWindow) advance(now time.Time) {
 		w.dirty = true
 	}
 
+	// The header's controls follow the pointer: shown while it is over the
+	// panel or something is being dragged, hidden lyrChromeLinger after it
+	// leaves.
+	if w.hovering || w.drag != dragNone {
+		w.lastHover = now
+	}
+	chromeTarget := 0.0
+	if !w.lastHover.IsZero() && now.Sub(w.lastHover) < lyrChromeLinger {
+		chromeTarget = 1
+	}
+	if w.calm() {
+		if w.chromeLevel != chromeTarget {
+			w.chromeLevel = chromeTarget
+			w.dirty = true
+		}
+	} else if d := chromeTarget - w.chromeLevel; math.Abs(d) > 0.004 {
+		w.chromeLevel += d * (1 - math.Exp(-float64(dt)/float64(lyrChromeTau)))
+		w.dirty = true
+	} else if w.chromeLevel != chromeTarget {
+		w.chromeLevel = chromeTarget
+		w.dirty = true
+	}
+
 	// Keep repainting for the brief windows where something is animating on
 	// its own rather than in response to the playhead: the just-opened
 	// body's fade-in, and the previous line settling out of its active look.
@@ -828,7 +882,7 @@ func (w *LyricsWindow) advance(now time.Time) {
 	// one of the other frames. The wash used to ride on the pulse's ticks
 	// alone, so a song with too few timed lines for a pulse moved its wash
 	// once a second, in steps.
-	drifting := w.pulsePeriod > 0 || w.restLevel > 0.004
+	drifting := w.pulsePeriod > 0 || w.restLevel > 0.004 || w.restDotsShowing(now)
 	if drifting && !w.calm() && w.track.Playing && now.Sub(w.lastPulseTick) > 33*time.Millisecond {
 		w.lastPulseTick = now
 		w.dirty = true
@@ -888,6 +942,39 @@ func seekTarget(x, railX, railW float64, dur time.Duration) time.Duration {
 		f = 1
 	}
 	return time.Duration(f * float64(dur))
+}
+
+// lyrIntroDots is the shortest intro worth marking with dots; anything
+// shorter would show them for a blink before the first line arrives.
+const lyrIntroDots = 2 * time.Second
+
+// introDots is how visible the intro's breathing dots are at now: 1 through
+// the intro, easing to 0 over its last second, and 0 once the first line has
+// started, or for an intro too short to bother marking.
+func (w *LyricsWindow) introDots(now time.Time) float64 {
+	if w.doc == nil || !w.doc.Synced || len(w.doc.Lines) == 0 {
+		return 0
+	}
+	first := w.doc.Lines[0].At
+	if first < lyrIntroDots {
+		return 0
+	}
+	left := first - w.position(now)
+	if left <= 0 {
+		return 0
+	}
+	return clamp01(float64(left) / float64(time.Second))
+}
+
+// restDotsShowing reports whether breathing dots are on screen - over the
+// intro, or on a blank rest line that is the active one - so advance keeps
+// repainting them. They used to animate only when something else happened
+// to trigger a frame.
+func (w *LyricsWindow) restDotsShowing(now time.Time) bool {
+	if w.introDots(now) > 0.01 {
+		return true
+	}
+	return w.active >= 0 && w.active < len(w.para) && w.para[w.active].blank
 }
 
 // inLongGap reports whether pos falls inside a stretch with no lyrics worth
@@ -1059,11 +1146,18 @@ func timeWords(words []string, at, dur time.Duration) []wordSpan {
 	return spans
 }
 
-// wrapWords packs pre-timed words into rows no wider than maxW, greedily,
-// the same way the plain-text wrapper this replaces did - the difference is
-// that every word keeps its own x position and timing instead of being
-// flattened into one string per row, which is what makes clicking a single
-// word to seek to it possible.
+// wrapWords packs pre-timed words into rows no wider than maxW. Every word
+// keeps its own x position and timing instead of being flattened into one
+// string per row, which is what makes clicking a single word to seek to it
+// possible.
+//
+// The rows are balanced rather than filled greedily. Greedy filling packs
+// each row as full as it will go and leaves whatever is over for the next,
+// which for a line just too long for one row means a full row and then a
+// single word on its own - "the bottom of the" over "sea". Instead this
+// finds how many rows greedy filling needs, then the narrowest width that
+// still fits the line into that many, and wraps at that: the same number of
+// rows, but evenly long, the way a typesetter would break them.
 //
 // A single word wider than maxW is placed on its own row rather than being
 // broken mid-word: breaking it would leave two fragments of what has to stay
@@ -1076,28 +1170,51 @@ func wrapWords(face font.Face, words []wordSpan, maxW, spaceW float64) []wordRow
 		return []wordRow{{words: words}}
 	}
 
+	widths := make([]float64, len(words))
+	widest := 0.0
+	for i, ws := range words {
+		widths[i] = measure(face, ws.text)
+		widest = math.Max(widest, widths[i])
+	}
+
+	rows := greedyRows(words, widths, maxW, spaceW)
+	if n := len(rows); n > 1 && widest < maxW {
+		// Binary search the narrowest limit that keeps the row count.
+		lo, hi := widest, maxW
+		for k := 0; k < 16 && hi-lo > 0.5; k++ {
+			mid := (lo + hi) / 2
+			if len(greedyRows(words, widths, mid, spaceW)) <= n {
+				hi = mid
+			} else {
+				lo = mid
+			}
+		}
+		rows = greedyRows(words, widths, hi, spaceW)
+	}
+	if len(rows) == 0 {
+		rows = []wordRow{{words: words}}
+	}
+	return rows
+}
+
+// greedyRows fills rows as full as limit allows, using the pre-measured
+// widths.
+func greedyRows(words []wordSpan, widths []float64, limit, spaceW float64) []wordRow {
 	var rows []wordRow
 	var row []wordSpan
 	x := 0.0
-	flush := func() {
-		if len(row) > 0 {
+	for i, ws := range words {
+		ww := widths[i]
+		if len(row) > 0 && x+ww > limit {
 			rows = append(rows, wordRow{words: row})
-			row = nil
-			x = 0
-		}
-	}
-	for _, ws := range words {
-		ww := measure(face, ws.text)
-		if len(row) > 0 && x+ww > maxW {
-			flush()
+			row, x = nil, 0
 		}
 		ws.x, ws.w = x, ww
 		row = append(row, ws)
 		x += ww + spaceW
 	}
-	flush()
-	if len(rows) == 0 {
-		rows = []wordRow{{words: words}}
+	if len(row) > 0 {
+		rows = append(rows, wordRow{words: row})
 	}
 	return rows
 }

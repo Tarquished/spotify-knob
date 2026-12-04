@@ -29,17 +29,107 @@ import (
 // scaling code this file already depends on instead of a second blur
 // implementation for RGB. Cheap enough to redo on every art change, so it is
 // still only ever done once per track rather than per frame.
+//
+// Two refinements over the first version, both found by rendering it on real
+// covers. Six pixels across turned a cover into a few coarse blobs - a white
+// cover with one blue figure became a grey card with a dark blue lump in the
+// middle - so the cover is now kept at 16 across and softened with a small
+// blur before scaling up: still unrecognisable, but a smooth field of the
+// cover's colours rather than lumps. And a bright cover made a bright
+// backdrop that the scrim could only turn grey, with white text on grey on
+// top of it; every backdrop is now brought to the same low brightness and
+// given a little more saturation, so a light cover reads as a dark card
+// tinted with its colours, exactly like a dark one does.
 func buildAmbientBackground(src *image.RGBA, w, h int) *image.RGBA {
 	if src == nil || w <= 0 || h <= 0 {
 		return nil
 	}
-	const tiny = 6
+	const tiny = 16
 	small := image.NewRGBA(image.Rect(0, 0, tiny, tiny))
 	xdraw.CatmullRom.Scale(small, small.Bounds(), src, src.Bounds(), xdraw.Src, nil)
+	boxBlur(small)
+	boxBlur(small)
+	tameAmbient(small)
 
 	dst := image.NewRGBA(image.Rect(0, 0, w, h))
 	xdraw.CatmullRom.Scale(dst, dst.Bounds(), small, small.Bounds(), xdraw.Src, nil)
 	return dst
+}
+
+// boxBlur is a 3x3 average over a small opaque image, edges clamped.
+func boxBlur(img *image.RGBA) {
+	b := img.Bounds()
+	src := append([]uint8(nil), img.Pix...)
+	for y := b.Min.Y; y < b.Max.Y; y++ {
+		for x := b.Min.X; x < b.Max.X; x++ {
+			var r, g, bl, n int
+			for dy := -1; dy <= 1; dy++ {
+				for dx := -1; dx <= 1; dx++ {
+					sx := min(max(x+dx, b.Min.X), b.Max.X-1)
+					sy := min(max(y+dy, b.Min.Y), b.Max.Y-1)
+					i := img.PixOffset(sx, sy)
+					r += int(src[i])
+					g += int(src[i+1])
+					bl += int(src[i+2])
+					n++
+				}
+			}
+			i := img.PixOffset(x, y)
+			img.Pix[i], img.Pix[i+1], img.Pix[i+2], img.Pix[i+3] = uint8(r/n), uint8(g/n), uint8(bl/n), 255
+		}
+	}
+}
+
+// ambientLuma is the average brightness every ambient backdrop is brought to.
+// Low enough that white text and the panel's controls read exactly as they
+// do on the plain card.
+const ambientLuma = 0.13
+
+// tameAmbient scales img's brightness so its average lands on ambientLuma
+// and lifts its saturation a little, so the darkening reads as a deep tint
+// of the cover's colours rather than as grey.
+func tameAmbient(img *image.RGBA) {
+	var sum float64
+	n := 0
+	for i := 0; i+3 < len(img.Pix); i += 4 {
+		sum += luma(img.Pix[i], img.Pix[i+1], img.Pix[i+2])
+		n++
+	}
+	if n == 0 {
+		return
+	}
+	avg := sum / float64(n)
+	k := 1.0
+	if avg > 0.001 {
+		k = ambientLuma / avg
+	}
+	k = math.Min(k, 1.6) // a near-black cover stays dark rather than being lifted into noise
+	const sat = 1.35
+	for i := 0; i+3 < len(img.Pix); i += 4 {
+		r := float64(img.Pix[i]) * k
+		g := float64(img.Pix[i+1]) * k
+		b := float64(img.Pix[i+2]) * k
+		grey := 0.2126*r + 0.7152*g + 0.0722*b
+		img.Pix[i] = clampByte(grey + (r-grey)*sat)
+		img.Pix[i+1] = clampByte(grey + (g-grey)*sat)
+		img.Pix[i+2] = clampByte(grey + (b-grey)*sat)
+		img.Pix[i+3] = 255
+	}
+}
+
+func luma(r, g, b uint8) float64 {
+	return (0.2126*float64(r) + 0.7152*float64(g) + 0.0722*float64(b)) / 255
+}
+
+func clampByte(v float64) uint8 {
+	switch {
+	case v <= 0:
+		return 0
+	case v >= 255:
+		return 255
+	default:
+		return uint8(v + 0.5)
+	}
 }
 
 // pulsePeriodFor derives a gentle breathing rate for the header glow from how

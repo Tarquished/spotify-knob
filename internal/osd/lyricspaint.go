@@ -149,9 +149,15 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 		rightEdge = openX - closeR
 	}
 	badgeW := 0.0
+	// The controls on the right of the header - badge, icons, slider - only
+	// show while the pointer is over the panel (see chromeLevel), so at rest
+	// the header is just the cover, the title and the artist. The title's
+	// room is still measured as if they were showing, so hovering never
+	// re-truncates it.
+	ca := w.chromeLevel
 	if label != "" {
 		badgeW = measureTracked(badgeFace, label, w.px(0.9)) + w.px(14)
-		drawTracked(p.dst, badgeFace, labelCol,
+		drawTracked(p.dst, badgeFace, scaleAlpha(labelCol, ca),
 			rightEdge-badgeW, cy+w.px(34), label, w.px(0.9))
 	}
 
@@ -167,11 +173,13 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 			truncate(artistFace, w.track.Artist, textMax))
 	}
 
-	w.drawClose(closeX, closeY, closeR)
-	if showOpen {
-		w.drawOpenIcon(openX, closeY, closeR, accent)
+	if ca > 0.004 {
+		w.drawClose(closeX, closeY, closeR, ca)
+		if showOpen {
+			w.drawOpenIcon(openX, closeY, closeR, accent, ca)
+		}
+		w.drawOpacitySlider(sliderX, sliderY, sliderW, accent, ca)
 	}
-	w.drawOpacitySlider(sliderX, sliderY, sliderW, accent)
 
 	div := cy + w.px(lyrHeaderH) - w.px(1)
 	p.begin(cx+inset, div, cw-2*inset, 1)
@@ -185,16 +193,16 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 // name; it was the one thing in the panel that looked like a UI control
 // bolted on rather than belonging to it, so it is an icon now, the way close
 // and the opacity slider already are.
-func (w *LyricsWindow) drawOpenIcon(cx, cy, r float64, accent color.RGBA) {
+func (w *LyricsWindow) drawOpenIcon(cx, cy, r float64, accent color.RGBA, a float64) {
 	p := w.paint
 	col := colLyrClose
 	if w.openHot {
 		p.begin(cx-r, cy-r, r*2, r*2)
 		p.circle(cx, cy, r)
-		p.flat(rgba(255, 255, 255, 0.12))
+		p.flat(scaleAlpha(rgba(255, 255, 255, 0.12), a))
 		col = premul(accent)
 	}
-	drawArrowGlyph(p, cx, cy, r*0.62, col)
+	drawArrowGlyph(p, cx, cy, r*0.62, scaleAlpha(col, a))
 }
 
 // drawArrowGlyph draws a small diagonal arrow, built from two vector strokes
@@ -239,7 +247,7 @@ func drawArrowGlyph(p *painter, cx, cy, r float64, col color.RGBA) {
 //
 // It is drawn at the panel's own opacity like everything else, which is the
 // point - the control shows you the setting by being subject to it.
-func (w *LyricsWindow) drawOpacitySlider(x, midY, ww float64, accent color.RGBA) {
+func (w *LyricsWindow) drawOpacitySlider(x, midY, ww float64, accent color.RGBA, a float64) {
 	p := w.paint
 	icon := w.px(4.6)
 	iconX := x - w.px(9)
@@ -249,11 +257,11 @@ func (w *LyricsWindow) drawOpacitySlider(x, midY, ww float64, accent color.RGBA)
 	p.begin(iconX-icon, midY-icon, icon*2, icon*2)
 	p.circle(iconX, midY, icon)
 	p.circleRev(iconX, midY, icon-math.Max(w.px(1), 1))
-	p.flat(rgba(255, 255, 255, 0.34))
+	p.flat(scaleAlpha(rgba(255, 255, 255, 0.34), a))
 
 	p.begin(iconX-icon, midY-icon, icon, icon*2)
 	p.circle(iconX, midY, icon-math.Max(w.px(1), 1))
-	p.flat(rgba(255, 255, 255, 0.34))
+	p.flat(scaleAlpha(rgba(255, 255, 255, 0.34), a))
 
 	h := w.px(lyrSliderH)
 	if w.sliderHot || w.sliding {
@@ -262,13 +270,13 @@ func (w *LyricsWindow) drawOpacitySlider(x, midY, ww float64, accent color.RGBA)
 	y := midY - h/2
 	p.begin(x, y, ww, h)
 	p.roundRect(x, y, ww, h, h/2)
-	p.flat(colProgress)
+	p.flat(scaleAlpha(colProgress, a))
 
 	f := opacityFraction(w.opts.Opacity)
 	fw := math.Max(ww*f, h)
 	p.begin(x, y, fw, h)
 	p.roundRect(x, y, fw, h, h/2)
-	p.flat(scaleAlpha(premul(accent), 0.85))
+	p.flat(scaleAlpha(premul(accent), 0.85*a))
 
 	knob := w.px(lyrSliderKnob)
 	if w.sliderHot || w.sliding {
@@ -277,7 +285,7 @@ func (w *LyricsWindow) drawOpacitySlider(x, midY, ww float64, accent color.RGBA)
 	kx := math.Min(math.Max(x+ww*f, x+knob), x+ww-knob)
 	p.begin(kx-knob, midY-knob, knob*2, knob*2)
 	p.circle(kx, midY, knob)
-	p.flat(colText)
+	p.flat(scaleAlpha(colText, a))
 }
 
 // sourceLabel names the provider and whether the timing is real.
@@ -302,6 +310,18 @@ func (w *LyricsWindow) drawCover(x, y, size float64, accent color.RGBA) {
 		p.begin(x, y, size, size)
 		p.roundRect(x, y, size, size, rad)
 	}
+
+	// A soft drop shadow, a few stacked translucent rounds that grow and
+	// sink slightly, so the cover sits on the card as an object. A light
+	// cover otherwise reads as a white hole cut in the panel.
+	for i := 3; i >= 1; i-- {
+		g := w.px(float64(i) * 1.2)
+		off := w.px(float64(i) * 0.6)
+		p.begin(x-g, y-g+off, size+2*g, size+2*g)
+		p.roundRect(x-g, y-g+off, size+2*g, size+2*g, rad+g)
+		p.flat(rgba(0, 0, 0, 0.10))
+	}
+
 	if w.lastArt != nil && w.lastArt.img != nil {
 		clip()
 		p.picture(w.lastArt.img, x, y, 1)
@@ -318,6 +338,12 @@ func (w *LyricsWindow) drawCover(x, y, size float64, accent color.RGBA) {
 	p.roundRect(x, y, size, size, rad)
 	p.roundRectRev(x+1, y+1, size-2, size-2, rad-1)
 	p.flat(colArtEdge)
+	// An inner dark hairline under the light one: whichever the cover is,
+	// one of the two contrasts with its edge pixels.
+	p.begin(x, y, size, size)
+	p.roundRect(x+1, y+1, size-2, size-2, rad-1)
+	p.roundRectRev(x+2, y+2, size-4, size-4, rad-2)
+	p.flat(rgba(0, 0, 0, 0.18))
 
 	if w.coverHot {
 		p.begin(x, y, size, size)
@@ -328,15 +354,16 @@ func (w *LyricsWindow) drawCover(x, y, size float64, accent color.RGBA) {
 }
 
 // drawClose is the dismiss button: a ring that fills in on hover, with an X.
-func (w *LyricsWindow) drawClose(cx, cy, r float64) {
+func (w *LyricsWindow) drawClose(cx, cy, r, a float64) {
 	p := w.paint
 	col := colLyrClose
 	if w.closeHot {
 		p.begin(cx-r, cy-r, r*2, r*2)
 		p.circle(cx, cy, r)
-		p.flat(rgba(255, 255, 255, 0.12))
+		p.flat(scaleAlpha(rgba(255, 255, 255, 0.12), a))
 		col = colText
 	}
+	col = scaleAlpha(col, a)
 
 	// Two bars crossed at 45 degrees, drawn as quads so they stay crisp at
 	// the size this renders.
@@ -391,6 +418,17 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 	if !w.openedAt.IsZero() && !w.calm() {
 		if t := now.Sub(w.openedAt); t < lyrOpenFade {
 			openFade = clamp01(float64(t) / float64(lyrOpenFade))
+		}
+	}
+
+	// During the intro nothing is highlighted yet, which on its own reads as
+	// a panel waiting on something. The same breathing dots that mark a rest
+	// between verses sit just above the first line instead, and fade away
+	// over the last moment before it is sung.
+	if synced && w.active < 0 && len(w.para) > 0 {
+		if a := w.introDots(now); a > 0.01 {
+			y := by - w.scroll + w.para[0].top - w.lineH*0.7
+			w.drawRest(bx, y, accent, a*openFade)
 		}
 	}
 
@@ -512,6 +550,9 @@ func (w *LyricsWindow) drawRest(x, y float64, accent color.RGBA, alpha float64) 
 		// Each dot peaks a third of a cycle after the one before it.
 		t := math.Mod(phase-float64(i)*0.18+1, 1)
 		lift := 0.45 + 0.55*math.Max(0, math.Cos(2*math.Pi*t))
+		if w.calm() {
+			lift = 0.75 // still dots, no breathing
+		}
 		cx := x + float64(i)*gap + r
 		p.begin(cx-r, y-r, r*2, r*2)
 		p.circle(cx, y, r)
@@ -673,7 +714,7 @@ func (w *LyricsWindow) drawGrip(right, bottom float64) {
 		x1, y1 := right-w.px(7), bottom-w.px(7)-l
 		p.begin(x0-th, y1-th, l+2*th, l+2*th)
 		p.polygon(x0, y0, x0+th, y0+th, x1+th, y1+th, x1, y1)
-		p.flat(scaleAlpha(colLyrGrip, 1-0.22*float64(i-1)))
+		p.flat(scaleAlpha(colLyrGrip, (1-0.22*float64(i-1))*w.chromeLevel))
 	}
 }
 

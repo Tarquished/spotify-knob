@@ -362,6 +362,14 @@ Ada dua perbaikan yang nyambung:
 - **Baris pertama lagu dulu selalu redup**, bahkan pas lagi dinyanyiin. Scroll nggak boleh di bawah nol, jadi baris pertama nempel di tepi atas dan kena efek fade tepi. Sekarang scroll boleh turun sampai baris pertama nyampe posisi baca.
 - **Pas intro**, baris pertama udah nunggu di posisi baca, nggak nempel di atas. Lirik lagu baru juga langsung muncul di tempatnya, nggak meluncur turun dulu.
 
+### Rapihin detail
+
+- **Kontrol header cuma muncul pas di-hover.** Label sumber lirik, slider transparansi, tombol Open in Spotify, tombol tutup, dan grip resize sembunyi pas mouse nggak di panel, jadi yang keliatan cuma cover, judul, dan liriknya. Muncul lagi begitu kursor masuk, nunggu sebentar (~0,9 detik) setelah kursor keluar baru fade, dan pas panel baru dibuka tampil 1,5 detik biar ketauan kontrolnya ada di mana.
+- **Baris yang di-wrap seimbang.** Dulu baris yang kepanjangan diisi penuh dulu, sisanya turun, jadi sering ada satu kata nyangkut sendirian ("the bottom of the" / "sea"). Sekarang jumlah barisnya tetap sama, tapi lebarnya dibagi rata.
+- **Titik intro.** Selama intro lebih dari 2 detik, titik napas yang biasa nandain jeda antar-bait muncul di atas baris pertama, lalu fade di detik terakhir sebelum baris itu dinyanyiin. Panelnya keliatan "nunggu lagu", bukan macet.
+- **Mode ambient lebih rapi.** Cover sekarang di-blur dari 16 piksel (bukan 6), jadi hasilnya warna yang nyebar halus, bukan gumpalan kasar. Kecerahannya disamain ke level gelap yang sama buat semua cover, jadi cover terang juga jadi kartu gelap bernuansa warnanya, bukan abu-abu dengan teks putih di atasnya.
+- **Cover kebaca sebagai gambar.** Ada bayangan tipis di bawah thumbnail dan garis gelap tipis di tepi dalam, jadi cover putih nggak keliatan kayak lubang putih di panel.
+
 ### Matiin semua efek
 
 `"effects": false` di bagian `lyrics` config bikin panelnya polos: glow nggak napas, warna aksen diem, nggak ada wash instrumental, baris ganti tanpa transisi, dan panel muncul tanpa fade. Lirik, highlight, scroll, klik kata, dan semua kontrol tetap jalan. Berlaku langsung tanpa restart.
@@ -541,6 +549,10 @@ Yang dicover:
 - **Saklar efek** — config tanpa key `effects` tetap nyala, `"effects": false` matiin; panel yang lagi calm nggak ngedrift warna, nggak nyalain wash, dan nggak minta repaint cuma buat denyut
 - **Baris pertama nyampe posisi baca** — lirik ber-timestamp boleh scroll di bawah nol sampai baris pertama nyampe posisi baca, lirik teks polos tetap mulai dari atas, intro udah nunggu di baris pertama, dan lirik lagu baru langsung muncul di tempatnya
 - **Warna aksen cover putih** — potongan cover yang nggak punya warna ngambil warna aksen cover keseluruhan, bukan hijau cadangan
+- **Wrap seimbang** — baris yang kelebihan satu kata dibagi jadi dua baris yang panjangnya mirip, jumlah barisnya sama kayak sebelumnya, dan nggak ada baris yang lewat lebar maksimal
+- **Kontrol header** — muncul pas di-hover, tetap ada sebentar setelah kursor keluar, lalu hilang; mode calm langsung nyala tanpa animasi
+- **Titik intro** — penuh di awal intro, setengah pudar setengah detik sebelum baris pertama, hilang begitu nyanyi mulai, dan nggak muncul buat intro sependek 1 detik
+- **Ambient cover terang** — cover putih jadi latar gelap, nggak terang
 - **Config** — BOM dari Notepad ditoleransi, UTF-16 ditolak dengan pesan yang jelas, key yang absen tetep pakai default
 - **Riwayat lagu** — mundur berkali-kali jalan beneran, cabang baru ngebuang riwayat di depannya, dan ada batas maksimal
 - **Warna aksen** — nolak background gelap, jatuh ke hijau Spotify kalau cover-nya monokrom

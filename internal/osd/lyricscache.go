@@ -323,11 +323,13 @@ func (w *LyricsWindow) cardBackground(cw, ch int) *image.RGBA {
 			return w.lc.bgImg
 		}
 		img := buildAmbientBackground(w.lastArt.img, cw, ch)
-		// A dark scrim over the photo, tuned so text and every control read
-		// exactly as legibly as they do over the flat card - this is a
-		// backdrop treatment, not a lyrics-on-a-photo redesign. Baked in
-		// once here rather than drawn as a separate flat() every frame.
-		applyScrim(img, rgba(8, 8, 10, 0.66))
+		// buildAmbientBackground already brings every backdrop down to the
+		// same low brightness, so this scrim is only a light, even veil that
+		// keeps the darkest and brightest patches closer together; a heavy
+		// one on top of that crushed the colour back out to near black.
+		// Baked in once here rather than drawn as a separate flat() every
+		// frame.
+		applyScrim(img, rgba(8, 8, 10, 0.25))
 		w.lc.bgImg, w.lc.bgKey = img, key
 		return img
 	}
