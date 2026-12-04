@@ -1,6 +1,7 @@
 package osd
 
 import (
+	"image"
 	"testing"
 	"time"
 )
@@ -192,5 +193,51 @@ func TestHeaderDoubleClickFolds(t *testing.T) {
 	w2.onMouseDown(hx, hy)
 	if w2.strip {
 		t.Fatal("want no fold when the first press turned into a drag")
+	}
+}
+
+// The strip's record is the cover cut round: corners clear, centre solid,
+// and turning it moves the picture.
+func TestDiscImage(t *testing.T) {
+	w := panelForBench()
+	src := image.NewRGBA(image.Rect(0, 0, 40, 40))
+	for y := 0; y < 40; y++ {
+		for x := 0; x < 40; x++ {
+			i := y*src.Stride + x*4
+			src.Pix[i], src.Pix[i+1], src.Pix[i+2], src.Pix[i+3] = uint8(x*6), uint8(y*6), 90, 255
+		}
+	}
+	w.lastArt.img = src
+	d := w.discImage(20, 0, w.accent)
+	if d.Pix[3] != 0 {
+		t.Fatal("want the record's corner clear")
+	}
+	c := d.PixOffset(20, 20)
+	if d.Pix[c+3] != 255 {
+		t.Fatal("want the record solid at its centre")
+	}
+	a := append([]uint8(nil), d.Pix...)
+	w.discImage(20, 1, w.accent)
+	if string(a) == string(w.discLayer.Pix) {
+		t.Fatal("want turning the record to move the picture")
+	}
+	w.lastArt.img = nil
+	if n := w.discImage(20, 0, w.accent); n.Pix[n.PixOffset(30, 20)+3] != 255 {
+		t.Fatal("want a placeholder record with no cover")
+	}
+}
+
+// Folded and playing, the strip keeps repainting so the record turns.
+func TestStripKeepsTurning(t *testing.T) {
+	w := panelForBench()
+	w.strip = true
+	w.win.h = w.stripWinH()
+	w.pulsePeriod = 0
+	now := time.Now()
+	w.advance(now)
+	w.dirty = false
+	w.advance(now.Add(100 * time.Millisecond))
+	if !w.dirty {
+		t.Fatal("want the strip repainting while it plays")
 	}
 }

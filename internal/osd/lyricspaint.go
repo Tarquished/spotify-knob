@@ -1218,184 +1218,330 @@ func (w *LyricsWindow) stripClose() (x, y, r float64) {
 	return m + cw - w.px(14) - r, m + w.px(lyrStripH)/2, r
 }
 
-// drawStrip is the panel folded to one line - the line being sung, beside a
-// small cover, and nothing else. It is for keeping the words in the corner
-// of your eye while a game or a document has the rest of the screen.
+// drawStrip is the panel folded to one line, for keeping the words in the
+// corner of your eye while a game or a document has the rest of the screen.
 //
-// Under the line, a hairline fills as the line plays: how far through it the
-// singer is. LRCLIB times lines, not words, so this is the honest version of
-// a karaoke highlight - and the same reason a line too long for the strip
-// pans along with that progress rather than word by word. Along the card's
-// bottom edge runs the song's own progress. When the line changes, the old
-// one rises out and the new one rises in, the strip's take on the hand-over
-// the full panel does.
+// It is built around one object rather than a row of indicators: the cover
+// becomes a small record that turns while the song plays and stops when it
+// is paused, with the song's progress as a thin ring around it. Beside it,
+// the line being sung fills with light as it goes, and the next line waits
+// underneath, small and dim, rising into place when its turn comes.
 func (w *LyricsWindow) drawStrip(cx, cy, cw, ch float64, accent color.RGBA) {
-	p := w.paint
 	pos := w.position(time.Now())
-	rad := w.px(lyrRadius)
 	midY := cy + ch/2
 
-	pad := w.px(11)
-	size := ch - 2*pad
-	w.drawCover(cx+pad+w.px(2), cy+pad, size, accent)
+	// Sized to the strip itself, not to a window still unfolding.
+	d := math.Min(ch, w.px(lyrStripH)) - w.px(22)
+	discX := cx + w.px(15)
+	w.drawDisc(discX+d/2, midY, d/2, pos, accent)
 
-	textX := cx + pad + w.px(2) + size + w.px(19)
+	textX := discX + d + w.px(16)
 	closeX, closeY, closeR := w.stripClose()
 	textR := closeX - closeR - w.px(10)
 
-	// The song's progress along the bottom edge, following the card's curve.
-	if dur := w.track.Duration; dur > 0 {
-		edge := w.px(2)
-		frac := clamp01(float64(pos) / float64(dur))
-		sliver := func(wd float64, col color.RGBA) {
-			p.begin(cx, cy+ch-edge*2, wd, edge*2)
-			p.roundRect(cx, cy, cw, ch, rad)
-			p.roundRectRev(cx, cy, cw, ch-edge, rad)
-			p.flat(col)
-		}
-		sliver(cw, rgba(255, 255, 255, 0.06))
-		sliver(cw*frac, lerpColor(scaleAlpha(premul(accent), 0.85), rgba(255, 255, 255, 0.30), w.pauseLevel))
-	}
-
 	if la := 1 - w.volLevel; la > 0.004 {
-		// The line gives way to the volume while it shows.
+		// The words give way to the volume while it shows.
 		w.drawStripLine(textX, textR, cy, ch, pos, accent, la)
 	}
 	if w.volLevel > 0.004 {
 		w.drawVolumeLine(textX, midY, textR, accent)
 	}
-
 	if ca := w.chromeLevel * (1 - w.volLevel); ca > 0.004 {
 		w.drawClose(closeX, closeY, closeR, ca)
 	}
 }
 
-// drawStripLine draws strip mode's line between x and right, a = alpha.
-func (w *LyricsWindow) drawStripLine(x, right, cy, ch float64, pos time.Duration, accent color.RGBA, a float64) {
+// discPeriod is one turn of the strip's record. Slow enough to read as
+// turning rather than spinning, so it stays in the corner of the eye.
+const discPeriod = 9 * time.Second
+
+// drawDisc is strip mode's record: the cover, cut round, turning with the
+// playhead - so it stops exactly when the song does, and a seek turns it -
+// with a spindle at its centre and a gloss that stays put while the record
+// turns under it, which is what makes the turning visible. The song's
+// progress runs as a ring around it. Paused, the record darkens a little
+// and a pause sign settles on it.
+func (w *LyricsWindow) drawDisc(cx, cy, r float64, pos time.Duration, accent color.RGBA) {
 	p := w.paint
+	pl := w.pauseLevel
+
+	// The ring: a faint full track and the played arc from twelve o'clock.
+	rr := r + w.px(4.5)
+	th := math.Max(w.px(1.1), 0.8)
+	p.begin(cx-rr-th, cy-rr-th, 2*(rr+th), 2*(rr+th))
+	p.circle(cx, cy, rr+th)
+	p.circleRev(cx, cy, rr-th)
+	p.flat(rgba(255, 255, 255, 0.09))
+	if dur := w.track.Duration; dur > 0 {
+		frac := clamp01(float64(pos) / float64(dur))
+		if frac > 0.002 {
+			p.begin(cx-rr-th, cy-rr-th, 2*(rr+th), 2*(rr+th))
+			arcSpan(p, cx, cy, rr, th, -math.Pi/2, -math.Pi/2+2*math.Pi*frac)
+			p.flat(lerpColor(premul(accent), rgba(255, 255, 255, 0.40), pl))
+		}
+	}
+
+	// The record itself.
+	angle := 2 * math.Pi * float64(pos%discPeriod) / float64(discPeriod)
+	if w.calm() {
+		angle = 0
+	}
+	disc := w.discImage(r, angle, accent)
+	p.begin(cx-r, cy-r, 2*r, 2*r)
+	p.roundRect(cx-r, cy-r, 2*r, 2*r, 0)
+	p.picture(disc, math.Floor(cx-r), math.Floor(cy-r), 1)
+
+	// Gloss: a soft light from the upper left that does not turn.
+	p.begin(cx-r, cy-r, 2*r, 2*r)
+	p.circle(cx, cy, r)
+	p.linear(cx-r, cy-r, cx+r*0.4, cy+r*0.4, rgba(255, 255, 255, 0.16), color.RGBA{})
+
+	// Rim and spindle.
+	p.begin(cx-r, cy-r, 2*r, 2*r)
+	p.circle(cx, cy, r)
+	p.circleRev(cx, cy, r-1)
+	p.flat(rgba(255, 255, 255, 0.14))
+	hole := r * 0.2
+	p.begin(cx-hole, cy-hole, 2*hole, 2*hole)
+	p.circle(cx, cy, hole)
+	p.flat(rgba(16, 16, 20, 0.96))
+	dot := hole * 0.42
+	p.begin(cx-dot, cy-dot, 2*dot, 2*dot)
+	p.circle(cx, cy, dot)
+	p.flat(scaleAlpha(premul(accent), 1-pl))
+
+	if pl > 0.01 {
+		p.begin(cx-r, cy-r, 2*r, 2*r)
+		p.circle(cx, cy, r)
+		p.flat(rgba(0, 0, 0, 0.42*pl))
+		bw, bh, gap := w.px(3), r*0.62, w.px(3.2)
+		p.begin(cx-gap-bw, cy-bh/2, 2*(gap+bw), bh)
+		p.roundRect(cx-gap/2-bw, cy-bh/2, bw, bh, bw/2)
+		p.roundRect(cx+gap/2, cy-bh/2, bw, bh, bw/2)
+		p.flat(rgba(255, 255, 255, 0.92*pl))
+	}
+}
+
+// discImage renders the cover cut round and turned by angle, antialiased at
+// the rim, into a scratch image 2r across.
+func (w *LyricsWindow) discImage(r, angle float64, accent color.RGBA) *image.RGBA {
+	n := int(math.Ceil(2*r)) + 1
+	var src *image.RGBA
+	if w.lastArt != nil && w.lastArt.img != nil {
+		src = w.lastArt.img
+	}
+	key := discKey{r: r, src: src, accent: accent}
+	if src != nil {
+		// A placeholder looks the same at every angle; a cover is redrawn
+		// only once it has turned a visible step.
+		key.step = int(math.Round(angle / (2 * math.Pi) * 1440))
+	}
+	if w.discLayer != nil && w.discKey == key {
+		return w.discLayer
+	}
+	w.discKey = key
+	if w.discLayer == nil || w.discLayer.Bounds().Dx() != n {
+		w.discLayer = image.NewRGBA(image.Rect(0, 0, n, n))
+	}
+	dst := w.discLayer
+	c := float64(n) / 2
+	sn, cs := math.Sincos(-angle)
+	var sw, sh, k float64
+	if src != nil {
+		sw, sh = float64(src.Bounds().Dx()), float64(src.Bounds().Dy())
+		k = math.Min(sw, sh) / (2 * r)
+	}
+	base := premul(accent)
+	for y := 0; y < n; y++ {
+		for x := 0; x < n; x++ {
+			i := y*dst.Stride + x*4
+			dx, dy := float64(x)+0.5-c, float64(y)+0.5-c
+			cov := clamp01(r - math.Hypot(dx, dy) + 0.5)
+			if cov <= 0 {
+				dst.Pix[i], dst.Pix[i+1], dst.Pix[i+2], dst.Pix[i+3] = 0, 0, 0, 0
+				continue
+			}
+			var cr, cg, cb float64
+			if src != nil {
+				sx := sw/2 + (dx*cs-dy*sn)*k - 0.5
+				sy := sh/2 + (dx*sn+dy*cs)*k - 0.5
+				cr, cg, cb = bilinearRGB(src, sx, sy)
+			} else {
+				// No cover yet: an accent-tinted record with faint grooves.
+				g := 0.30 + 0.06*math.Sin(math.Hypot(dx, dy)*1.7)
+				cr = 22 + float64(base.R)*g
+				cg = 22 + float64(base.G)*g
+				cb = 26 + float64(base.B)*g
+			}
+			dst.Pix[i] = clampByte(cr * cov)
+			dst.Pix[i+1] = clampByte(cg * cov)
+			dst.Pix[i+2] = clampByte(cb * cov)
+			dst.Pix[i+3] = clampByte(255 * cov)
+		}
+	}
+	return dst
+}
+
+// discKey is what the strip's record image depends on.
+type discKey struct {
+	r      float64
+	src    *image.RGBA
+	accent color.RGBA
+	step   int
+}
+
+// bilinearRGB samples an opaque image at a fractional position, clamped to
+// its edges.
+func bilinearRGB(img *image.RGBA, x, y float64) (r, g, b float64) {
+	bw, bh := img.Bounds().Dx(), img.Bounds().Dy()
+	x0, y0 := math.Floor(x), math.Floor(y)
+	fx, fy := x-x0, y-y0
+	at := func(xi, yi int) (float64, float64, float64) {
+		xi = min(max(xi, 0), bw-1)
+		yi = min(max(yi, 0), bh-1)
+		i := yi*img.Stride + xi*4
+		return float64(img.Pix[i]), float64(img.Pix[i+1]), float64(img.Pix[i+2])
+	}
+	ix, iy := int(x0), int(y0)
+	r00, g00, b00 := at(ix, iy)
+	r10, g10, b10 := at(ix+1, iy)
+	r01, g01, b01 := at(ix, iy+1)
+	r11, g11, b11 := at(ix+1, iy+1)
+	lerp := func(a, b, c, d float64) float64 {
+		top := a + (b-a)*fx
+		bot := c + (d-c)*fx
+		return top + (bot-top)*fy
+	}
+	return lerp(r00, r10, r01, r11), lerp(g00, g10, g01, g11), lerp(b00, b10, b01, b11)
+}
+
+// arcSpan adds an arc of thickness 2*th along radius r from angle a0 to a1
+// (radians, clockwise on screen) to the current path, with round ends.
+func arcSpan(p *painter, cx, cy, r, th, a0, a1 float64) {
+	steps := max(4, int(math.Abs(a1-a0)*r/3))
+	pts := make([]float64, 0, (steps+1)*4)
+	for k := 0; k <= steps; k++ {
+		t := a0 + (a1-a0)*float64(k)/float64(steps)
+		pts = append(pts, cx+(r+th)*math.Cos(t), cy+(r+th)*math.Sin(t))
+	}
+	for k := steps; k >= 0; k-- {
+		t := a0 + (a1-a0)*float64(k)/float64(steps)
+		pts = append(pts, cx+(r-th)*math.Cos(t), cy+(r-th)*math.Sin(t))
+	}
+	p.polygon(pts...)
+	for _, t := range []float64{a0, a1} {
+		p.circle(cx+r*math.Cos(t), cy+r*math.Sin(t), th)
+	}
+}
+
+// drawStripLine is strip mode's words: the line being sung, filling with
+// light as it goes, and the next one waiting underneath.
+//
+// The fill is a wide, soft brightening driven by the line's own timing -
+// LRCLIB times lines, not words - so its edge is deliberately blurred over
+// a few letters rather than snapping word to word: it says how far through
+// the line the singer is, without claiming which syllable.
+func (w *LyricsWindow) drawStripLine(x, right, cy, ch float64, pos time.Duration, accent color.RGBA, a float64) {
 	now := time.Now()
 	midY := cy + ch/2
-	clip := clipTo(p.dst, x, cy+w.px(3), right-x, ch-w.px(6))
-	if clip == nil {
-		return
-	}
 	areaW := right - x
 
-	// Not following a synced song: the strip just names what is playing.
 	if w.state != docReady || w.doc == nil || !w.doc.Synced || len(w.doc.Lines) == 0 || w.doc.Instrumental {
+		// Not following a synced song: title over artist, like the header.
+		tf := w.fonts.face(semibold, w.px(14.5))
+		af := w.fonts.face(regular, w.px(11.5))
 		title := w.track.Title
 		if title == "" {
 			title = "Nothing playing"
 		}
-		tf := w.fonts.face(semibold, w.px(15))
-		af := w.fonts.face(regular, w.px(12.5))
-		t := truncate(tf, title, areaW)
-		drawText(clip, tf, scaleAlpha(colText, a), x, midY+w.px(5), t)
+		p := w.paint
+		drawText(p.dst, tf, scaleAlpha(colText, a), x, midY-w.px(1.5), truncate(tf, title, areaW))
 		if w.track.Artist != "" {
-			ax := x + measure(tf, t) + w.px(8)
-			if rest := right - ax; rest > w.px(30) {
-				drawText(clip, af, scaleAlpha(colTextMuted, a), ax, midY+w.px(5),
-					truncate(af, "· "+w.track.Artist, rest))
-			}
+			drawText(p.dst, af, scaleAlpha(colTextMuted, a), x, midY+w.px(14), truncate(af, w.track.Artist, areaW))
 		}
 		return
 	}
 
-	big := w.fonts.face(semibold, w.px(16.5))
-	small := w.fonts.face(semibold, w.px(14.5))
-	pauseDim := 1 - 0.25*w.pauseLevel
+	main := w.fonts.face(semibold, w.px(15.5))
+	sub := w.fonts.face(regular, w.px(11.5))
+	mainY, subY := midY+w.px(0.5), midY+w.px(16)
+	dim := 1 - 0.22*w.pauseLevel
 
-	// One slot of the strip for line i: its words, or - for the intro and
-	// the rests between verses - breathing dots and then the next words to
-	// come, dimmed as a preview.
-	draw := func(i int, dy, alpha float64) {
+	// What sits in the main slot for line i: its words, or for the intro and
+	// rests, the breathing dots. And what waits under it.
+	slot := func(i int) (text string, dots bool, next string) {
+		switch {
+		case i < 0:
+			return "", true, nextWords(w.doc.Lines, 0)
+		case strings.TrimSpace(w.doc.Lines[i].Text) == "":
+			return "", true, nextWords(w.doc.Lines, i+1)
+		default:
+			return w.doc.Lines[i].Text, false, nextWords(w.doc.Lines, i+1)
+		}
+	}
+
+	drawMain := func(i int, dy, alpha float64) {
 		if alpha <= 0.01 {
 			return
 		}
-		text, col, dots := "", colLyrActive, false
-		switch {
-		case i < 0:
-			dots, text, col = true, nextWords(w.doc.Lines, 0), colLyrNext
-		case strings.TrimSpace(w.doc.Lines[i].Text) == "":
-			dots, text, col = true, nextWords(w.doc.Lines, i+1), colLyrNext
-		default:
-			text = w.doc.Lines[i].Text
-		}
-		col = scaleAlpha(col, alpha*a*pauseDim)
-
-		tx := x
+		text, dots, _ := slot(i)
 		if dots {
-			w.drawRest(x, midY+dy, accent, alpha*a)
-			tx = x + w.px(40)
-		}
-		if text == "" {
+			w.drawRest(x+w.px(1), mainY-w.px(5)+dy, accent, alpha*a)
 			return
 		}
-		face := big
-		if measure(face, text) > right-tx {
-			face = small
-		}
-		tw := measure(face, text)
-		lp := 0.0
-		if !dots {
-			lp = w.lineProgress(i, pos)
-		}
+		lp := w.lineProgress(i, pos)
+		tw := measure(main, text)
 		offset := 0.0
-		if over := tw - (right - tx); over > 0 {
-			if dots {
-				text = truncate(face, text, right-tx)
-				tw = measure(face, text)
-			} else {
-				// Too long for the strip: pan along it as the line plays,
-				// so its end is in view by the time it is sung.
-				offset = over * smoothstep(0.08, 0.92, lp)
+		if over := tw - areaW; over > 0 {
+			// Too long for the strip: pan along it as it is sung.
+			offset = over * smoothstep(0.1, 0.9, lp)
+		}
+		tx := x - offset
+		soft := w.px(34)
+		edge := tx - soft + (tw+soft*2)*lp // the fill's leading edge
+		fadeL, fadeR := offset > 0.5, tw-offset > areaW+0.5
+		ramp := w.px(18)
+		mask := func(px float64) float64 {
+			f := 1.0
+			if fadeL {
+				f = math.Min(f, smoothstep(x, x+ramp, px))
 			}
+			if fadeR {
+				f = math.Min(f, 1-smoothstep(right-ramp, right, px))
+			}
+			return f
 		}
-		if dots {
-			drawText(clip, face, col, tx, midY+w.px(5.5)+dy, text)
+		// Unsung first, then the sung part over it.
+		w.drawTextMasked(main, scaleAlpha(colLyrNext, alpha*a*dim), x, right, mainY+dy, tx, text, mask)
+		lit := lerpColor(colLyrActive, rgba(255, 255, 255, 0.80), w.pauseLevel)
+		w.drawTextMasked(main, scaleAlpha(lit, alpha*a), x, right, mainY+dy, tx, text,
+			func(px float64) float64 { return mask(px) * (1 - smoothstep(edge-soft, edge+soft, px)) })
+	}
+	drawSub := func(text string, dy, alpha float64) {
+		if text == "" || alpha <= 0.01 {
 			return
 		}
-		if offset > 0 || tw > right-tx {
-			// Panning: the words slide under soft edges instead of being
-			// sliced off mid-letter at the strip's ends.
-			w.drawFadedText(face, col, tx, right, midY+w.px(3)+dy, tx-offset, text,
-				offset > 0.5, tw-offset > right-tx+0.5)
-		} else {
-			drawText(clip, face, col, tx-offset, midY+w.px(3)+dy, text)
-		}
-
-		// The line's own progress, a hairline under the words.
-		uw := math.Min(tw, right-tx)
-		uy := midY + w.px(11) + dy
-		uh := math.Max(1, w.px(1.6))
-		p.begin(tx, uy, uw, uh)
-		p.roundRect(tx, uy, uw, uh, uh/2)
-		p.flat(scaleAlpha(rgba(255, 255, 255, 0.10), alpha*a))
-		if lp > 0 {
-			fill := lerpColor(premul(accent), rgba(255, 255, 255, 0.45), w.pauseLevel)
-			p.begin(tx, uy, uw*lp, uh)
-			p.roundRect(tx, uy, uw*lp, uh, uh/2)
-			p.flat(scaleAlpha(fill, alpha*a))
-		}
+		drawText(w.paint.dst, sub, scaleAlpha(rgba(255, 255, 255, 0.36), alpha*a*dim), x, subY+dy,
+			truncate(sub, text, areaW))
 	}
 
-	// The active mark sits in the gutter before the words; it does not move
-	// with the hand-over, only its brightness follows the line under it.
-	if cur := w.active; cur >= 0 && strings.TrimSpace(w.doc.Lines[cur].Text) != "" {
-		w.drawActiveMark(x-w.px(10), midY-w.px(9.5), w.px(19), midY-w.px(2.5),
-			scaleAlpha(premul(accent), 0.95*a))
-	}
-
-	travel := w.px(16)
+	cur := w.active
+	_, _, next := slot(cur)
 	if w.prevActive >= 0 && !w.calm() {
-		if d := now.Sub(w.prevActiveAt); d < lyrPushDur {
-			t := easeOutCubic(float64(d) / float64(lyrPushDur))
-			draw(w.prevActive, -travel*t, 1-t)
-			draw(w.active, travel*(1-t), t)
+		if d := now.Sub(w.prevActiveAt); d < lyrPushDur+120*time.Millisecond {
+			// The hand-over: the sung line lifts away, the waiting line rises
+			// from below into the main slot, and the one after it fades in
+			// underneath.
+			t := easeOutCubic(float64(d) / float64(lyrPushDur+120*time.Millisecond))
+			rise := subY - mainY
+			drawMain(w.prevActive, -w.px(16)*t, (1-t)*(1-t)*(1-t))
+			drawMain(cur, rise*(1-t), t)
+			drawSub(next, w.px(8)*(1-t), t)
 			return
 		}
 	}
-	draw(w.active, 0, 1)
+	drawMain(cur, 0, 1)
+	drawSub(next, 0, 1)
 }
 
 // nextWords is the text of the first non-blank line at or after i.
@@ -1537,12 +1683,11 @@ func (w *LyricsWindow) drawVolumeLine(x, midY, right float64, accent color.RGBA)
 	}
 }
 
-// drawFadedText draws text at textX on baseline, visible only between left
-// and right, fading out over a short distance at whichever of those edges
-// it runs past. The text goes onto a scratch layer first, the ramp is
-// applied to that layer's alpha, and the layer is laid onto the frame - so
-// only the words fade, never the card behind them.
-func (w *LyricsWindow) drawFadedText(face font.Face, col color.RGBA, left, right, baseline, textX float64, text string, fadeL, fadeR bool) {
+// drawTextMasked draws text at textX on baseline, shown only between left
+// and right and scaled at each column by mask(x). The text goes onto a
+// scratch layer first, the mask is applied to that layer, and the layer is
+// laid onto the frame - so only the words fade, never the card behind them.
+func (w *LyricsWindow) drawTextMasked(face font.Face, col color.RGBA, left, right, baseline, textX float64, text string, mask func(x float64) float64) {
 	m := face.Metrics()
 	top := baseline - float64(m.Ascent)/64 - 2
 	h := float64(m.Ascent+m.Descent)/64 + 4
@@ -1563,19 +1708,11 @@ func (w *LyricsWindow) drawFadedText(face font.Face, col color.RGBA, left, right
 	ox, oy := math.Floor(left), math.Floor(top)
 	drawText(layer, face, col, textX-ox, baseline-oy, text)
 
-	ramp := w.px(22)
 	for x := 0; x < iw; x++ {
-		f := 1.0
-		if fadeL {
-			f = math.Min(f, clamp01(float64(x)/ramp))
-		}
-		if fadeR {
-			f = math.Min(f, clamp01(float64(iw-1-x)/ramp))
-		}
+		f := clamp01(mask(ox + float64(x) + 0.5))
 		if f >= 1 {
 			continue
 		}
-		f = f * f * (3 - 2*f)
 		for y := 0; y < ih; y++ {
 			i := y*layer.Stride + x*4
 			for k := 0; k < 4; k++ {

@@ -368,6 +368,11 @@ type LyricsWindow struct {
 	// fadeLayer is scratch space for text that fades at its edges.
 	fadeLayer *image.RGBA
 
+	// discLayer is strip mode's turning record, redrawn only when discKey -
+	// its size, picture and angle - changes.
+	discLayer *image.RGBA
+	discKey   discKey
+
 	// Cached rasterisation of the panel's mostly-static chrome. See
 	// lyricscache.go.
 	lc lyricsCache
@@ -948,7 +953,9 @@ func (w *LyricsWindow) advance(now time.Time) {
 	// one of the other frames. The wash used to ride on the pulse's ticks
 	// alone, so a song with too few timed lines for a pulse moved its wash
 	// once a second, in steps.
-	drifting := w.pulsePeriod > 0 || w.restLevel > 0.004 || w.restDotsShowing(now)
+	// Folded, the record turns and the line fills while the song plays.
+	drifting := w.pulsePeriod > 0 || w.restLevel > 0.004 || w.restDotsShowing(now) ||
+		(w.strip && w.morphAt.IsZero() && w.track.Playing && !w.calm())
 	if drifting && !w.calm() && w.track.Playing && now.Sub(w.lastPulseTick) > 33*time.Millisecond {
 		w.lastPulseTick = now
 		w.dirty = true
