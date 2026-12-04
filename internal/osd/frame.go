@@ -501,19 +501,13 @@ func (o *OSD) drawArtwork(st frameState, accent color.RGBA, x, y float64) {
 
 	// Placeholder: accent plate with a vinyl motif.
 	clip()
-	p.linear(x, y, x+size, y+size,
-		scaleAlpha(premul(accent), 0.42), scaleAlpha(premul(accent), 0.16))
-
-	r := size * 0.27
-	p.begin(x+size/2-r, y+size/2-r, r*2, r*2)
-	p.circle(x+size/2, y+size/2, r)
-	p.flat(rgba(255, 255, 255, 0.22))
-
-	hr := size * 0.085
-	p.begin(x+size/2-hr, y+size/2-hr, hr*2, hr*2)
-	p.circle(x+size/2, y+size/2, hr)
-	p.flat(colCardBottom)
-
+	p.picture(o.coverImage(nil, accent), x, y, 1)
+	if st.pending {
+		// Loading: the same glint as the skeleton rows, a beat ahead of them.
+		ph := math.Mod(st.shimmer+0.12, 1)
+		clip()
+		p.radial(x-size*0.5+ph*size*2, y+size*0.4, size*0.8, rgba(255, 255, 255, 0.12))
+	}
 	o.artEdge(x, y, size)
 }
 
@@ -687,15 +681,21 @@ func (o *OSD) drawVolume(st frameState, accent color.RGBA, cy float64) {
 // hold still. It is what makes the number feel attached to the dial rather
 // than reprinted.
 func (o *OSD) drawReading(st frameState, face font.Face, right, baseline float64) float64 {
-	p := o.paint
-	cur := fmt.Sprintf("%d%%", st.volume)
-	if st.roll >= 1 || st.rollFrom <= 0 || st.rollFrom == st.volume {
+	return drawRollingReading(o.paint.dst, face, colText, right, baseline, st.rollFrom, st.volume, st.roll)
+}
+
+// drawRollingReading draws "<to>%" right-aligned at right, rolling each
+// changed digit over from "<from>%" while roll runs 0 -> 1 (see drawReading).
+// Shared by the volume card and the lyrics panel's volume line.
+func drawRollingReading(dst *image.RGBA, face font.Face, col color.RGBA, right, baseline float64, from, to int, roll float64) float64 {
+	cur := fmt.Sprintf("%d%%", to)
+	if roll >= 1 || from <= 0 || to <= 0 || from == to {
 		w := measureTabular(face, cur)
-		drawTabular(p.dst, face, colText, right-w, baseline, cur)
+		drawTabular(dst, face, col, right-w, baseline, cur)
 		return w
 	}
 
-	old := fmt.Sprintf("%d%%", st.rollFrom)
+	old := fmt.Sprintf("%d%%", from)
 	// Right-align the two readings slot for slot; a missing leading digit is
 	// an empty slot, so 95 -> 100 rolls the "1" in from nothing.
 	n := max(len(old), len(cur))
@@ -728,9 +728,9 @@ func (o *OSD) drawReading(st frameState, face font.Face, right, baseline float64
 	band := digitH + 2
 	travel := digitH + 3
 
-	e := easeOutCubic(st.roll)
+	e := easeOutCubic(roll)
 	dir := 1.0 // louder: digits rise
-	if st.volume < st.rollFrom {
+	if to < from {
 		dir = -1
 	}
 
@@ -746,8 +746,8 @@ func (o *OSD) drawReading(st frameState, face font.Face, right, baseline float64
 			if c != '%' {
 				gx += (cell - measure(face, g)) / 2
 			}
-			if clip := clipTo(p.dst, x-1, top, w+2, band); clip != nil {
-				drawText(clip, face, scaleAlpha(colText, a), gx, baseline+dy, g)
+			if clip := clipTo(dst, x-1, top, w+2, band); clip != nil {
+				drawText(clip, face, scaleAlpha(col, a), gx, baseline+dy, g)
 			}
 		}
 		if old[i] == cur[i] {
@@ -830,8 +830,8 @@ func (o *OSD) drawTrack(st frameState, accent color.RGBA, cy float64) {
 
 	if st.pending {
 		// Skeleton rows while the new track is still being read back.
-		o.skeleton(l.textX, cy+l.px(46), l.contentW*0.72, l.px(13))
-		o.skeleton(l.textX, cy+l.px(66), l.contentW*0.45, l.px(11))
+		o.skeleton(l.textX, cy+l.px(46), l.contentW*0.72, l.px(13), st.shimmer, 0)
+		o.skeleton(l.textX, cy+l.px(66), l.contentW*0.45, l.px(11), st.shimmer, 1)
 		return
 	}
 
@@ -868,11 +868,22 @@ func (o *OSD) drawNotice(st frameState, accent color.RGBA, cy float64) {
 	}
 }
 
-func (o *OSD) skeleton(x, y, w, h float64) {
+// skeleton is a placeholder text row while a track's details load: a quiet
+// pill with a soft glint travelling along it. The rows run a beat apart, so
+// the glint reads as one sweep down the card rather than two blinks.
+func (o *OSD) skeleton(x, y, w, h, shimmer float64, row int) {
 	p := o.paint
 	p.begin(x, y, w, h)
 	p.roundRect(x, y, w, h, h/2)
-	p.flat(rgba(255, 255, 255, 0.09))
+	p.flat(rgba(255, 255, 255, 0.08))
+
+	ph := math.Mod(shimmer+1-float64(row)*0.12, 1)
+	span := o.layout.contentW // the same travel for both rows, so they line up
+	gx := x - span*0.35 + ph*span*1.7
+	r := o.layout.px(46)
+	p.begin(x, y, w, h)
+	p.roundRect(x, y, w, h, h/2)
+	p.radial(gx, y+h/2, r, rgba(255, 255, 255, 0.13))
 }
 
 // peekRows is how many queue entries fit on the card.
@@ -981,4 +992,15 @@ func arcBand(p *painter, cx, cy, r, th, deg float64) {
 		pts = append(pts, cx+(r-th)*math.Cos(t), cy+(r-th)*math.Sin(t))
 	}
 	p.polygon(pts...)
+}
+
+// segHeat is how warm segment i of an n-segment volume meter is: 0 below
+// the segment 85% lights, rising to 1 at the top. The general form of
+// layout.segmentHeat, for meters of any length.
+func segHeat(i, n int) float64 {
+	h := int(0.85*float64(n)+0.5) - 1
+	if i < h || n-h <= 0 {
+		return 0
+	}
+	return float64(i-h+1) / float64(n-h)
 }

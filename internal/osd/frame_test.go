@@ -180,7 +180,7 @@ func TestRenderSamples(t *testing.T) {
 		}},
 		{"track-pending", frameState{
 			kind: KindTrack, dir: Forward, pending: true,
-			accent: colAccentFallback,
+			accent: colAccentFallback, shimmer: 0.35,
 		}},
 		{"peek", frameState{
 			kind: KindPeek, accent: art.accent, selected: 1,

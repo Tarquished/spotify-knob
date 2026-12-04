@@ -207,8 +207,7 @@ func TestHotZone(t *testing.T) {
 	}
 }
 
-// The lyrics panel's volume pill shows on a click, holds, then goes; while
-// it is up a click on it cannot reach the hidden close button.
+// The lyrics panel's volume line shows on a click, holds, then goes.
 func TestLyricsVolumePill(t *testing.T) {
 	w := newTestPanel()
 	w.win = &lyricsWin{w: 430, h: 540}
@@ -227,11 +226,6 @@ func TestLyricsVolumePill(t *testing.T) {
 	w.setVolume(now, 45)
 	if w.volFrom != 40 || w.volChangedAt.IsZero() {
 		t.Fatal("want a cue from 40 for a click while the pill is up")
-	}
-
-	closeX, closeY, _, _, _, _, _ := w.headerMetrics()
-	if z := w.hitZone(int(closeX), int(closeY)); z != zoneHeader {
-		t.Fatalf("a click on the pill over the close button hit zone %v, want plain header", z)
 	}
 
 	now = now.Add(lyrVolHold)

@@ -183,6 +183,15 @@ const (
 
 	// lyrVolBars is how many bars the pill's meter has.
 	lyrVolBars = 12
+
+	// lyrStripH is the card height of strip mode, the panel folded down to
+	// one line. lyrMorphDur is the fold either way.
+	lyrStripH   = 62
+	lyrMorphDur = 440 * time.Millisecond
+
+	// lyrPauseTau is how quickly the panel settles into, and out of, its
+	// paused look.
+	lyrPauseTau = 160 * time.Millisecond
 )
 
 // zone is what the pointer is over.
@@ -337,6 +346,27 @@ type LyricsWindow struct {
 	volAt        time.Time
 	volChangedAt time.Time
 	volLevel     float64
+
+	// Strip mode: the panel folded to a single line. strip is the mode
+	// being shown or moved toward; fullH is the full height to unfold back
+	// to. A fold in progress runs from morphFromH to morphToH starting at
+	// morphAt (zero when not folding).
+	strip      bool
+	fullH      int
+	morphAt    time.Time
+	morphFromH int
+	morphToH   int
+
+	// headerDownAt is the last press on the header that has not turned into
+	// a drag, for spotting a double-click that folds or unfolds the panel.
+	headerDownAt time.Time
+
+	// pauseLevel eases toward 1 while the track is paused, driving the
+	// panel's paused look.
+	pauseLevel float64
+
+	// fadeLayer is scratch space for text that fades at its edges.
+	fadeLayer *image.RGBA
 
 	// Cached rasterisation of the panel's mostly-static chrome. See
 	// lyricscache.go.
@@ -893,6 +923,8 @@ func (w *LyricsWindow) advance(now time.Time) {
 	}
 
 	w.easeVolume(now, dt)
+	w.easePause(now, dt)
+	w.stepMorph(now)
 
 	// Keep repainting for the brief windows where something is animating on
 	// its own rather than in response to the playhead: the just-opened
@@ -1319,4 +1351,169 @@ func volBarsLit(v int) int {
 		lit = 1
 	}
 	return lit
+}
+
+// paused reports whether there is a track and it is not playing.
+func (w *LyricsWindow) paused() bool {
+	return w.track.URI != "" && !w.track.Playing
+}
+
+// easePause moves pauseLevel toward the play state, and keeps frames coming
+// while paused for the elapsed clock's slow blink.
+func (w *LyricsWindow) easePause(now time.Time, dt time.Duration) {
+	target := 0.0
+	if w.paused() {
+		target = 1
+	}
+	switch d := target - w.pauseLevel; {
+	case w.calm() || math.Abs(d) <= 0.004:
+		if w.pauseLevel != target {
+			w.pauseLevel = target
+			w.dirty = true
+		}
+	default:
+		w.pauseLevel += d * (1 - math.Exp(-float64(dt)/float64(lyrPauseTau)))
+		w.dirty = true
+	}
+	if w.pauseLevel > 0.5 && !w.calm() && now.Sub(w.lastPulseTick) > 33*time.Millisecond {
+		w.lastPulseTick = now
+		w.dirty = true
+	}
+}
+
+// stripCardH is strip mode's window height.
+func (w *LyricsWindow) stripWinH() int {
+	return int(w.px(lyrStripH) + 2*w.px(lyrMargin) + 0.5)
+}
+
+// toggleStrip folds the panel to a single line, or unfolds it back to the
+// height it had.
+func (w *LyricsWindow) toggleStrip(now time.Time) {
+	if w.morphAt.IsZero() && !w.strip {
+		w.fullH = w.win.h
+	}
+	from := w.win.h
+	w.strip = !w.strip
+	to := w.fullH
+	if w.strip {
+		to = w.stripWinH()
+	}
+	if to <= 0 {
+		to = int(w.px(lyrDefaultH))
+	}
+	w.drag = dragNone
+	w.headerDownAt = time.Time{}
+	if w.calm() {
+		w.setHeight(to)
+		w.finishMorph()
+		return
+	}
+	w.morphFromH, w.morphToH, w.morphAt = from, to, now
+	w.dirty = true
+}
+
+// morphProgress is how far the current fold is, 0..1; 1 when not folding.
+func (w *LyricsWindow) morphProgress(now time.Time) float64 {
+	if w.morphAt.IsZero() {
+		return 1
+	}
+	return clamp01(float64(now.Sub(w.morphAt)) / float64(lyrMorphDur))
+}
+
+// The fold is three beats on one clock: the old layout's content fades out,
+// the card changes height with nothing on it, and the new layout fades in.
+// Animating the content's layout through every height in between would mean
+// a header, body and footer squeezed into a strip mid-fold; a fade around a
+// clean resize reads as the card itself changing shape.
+const (
+	morphOutEnd  = 0.22
+	morphInStart = 0.74
+)
+
+// morphHeightT is how far the height has travelled at fold progress t.
+func morphHeightT(t float64) float64 {
+	u := clamp01((t - morphOutEnd*0.8) / (morphInStart + 0.04 - morphOutEnd*0.8))
+	// ease in-out cubic: the card gathers, moves, and settles
+	if u < 0.5 {
+		return 4 * u * u * u
+	}
+	v := -2*u + 2
+	return 1 - v*v*v/2
+}
+
+// contentPhase is which layout is on screen during a fold and how visible
+// its content is: the outgoing one fading out, then the incoming one fading
+// in. Outside a fold it is the current layout, fully shown.
+func (w *LyricsWindow) contentPhase(now time.Time) (strip bool, alpha float64) {
+	t := w.morphProgress(now)
+	switch {
+	case w.morphAt.IsZero() || t >= 1:
+		return w.strip, 1
+	case t < morphOutEnd:
+		return !w.strip, 1 - t/morphOutEnd
+	case t < morphInStart:
+		return w.strip, 0
+	default:
+		return w.strip, (t - morphInStart) / (1 - morphInStart)
+	}
+}
+
+func (w *LyricsWindow) stepMorph(now time.Time) {
+	if w.morphAt.IsZero() {
+		return
+	}
+	t := w.morphProgress(now)
+	h := float64(w.morphFromH) + float64(w.morphToH-w.morphFromH)*morphHeightT(t)
+	w.setHeight(int(h + 0.5))
+	w.dirty = true
+	if t >= 1 {
+		w.setHeight(w.morphToH)
+		w.finishMorph()
+	}
+}
+
+// setHeight resizes the window, keeping an unfolding panel on screen: it
+// grows downward, so one parked at the bottom edge moves up to make room.
+func (w *LyricsWindow) setHeight(h int) {
+	w.win.h = h
+	if _, vh := virtualScreen(); vh > 0 && w.win.y+h > vh && !w.strip {
+		w.win.y = max(0, vh-h)
+	}
+}
+
+func (w *LyricsWindow) finishMorph() {
+	w.morphAt = time.Time{}
+	w.dirty = true
+	if !w.strip {
+		// Back to full height: put the words straight where they belong.
+		w.snapScroll = true
+	}
+	if w.opts.OnGeometry != nil {
+		w.opts.OnGeometry(w.win.x, w.win.y, w.win.w, w.savedH())
+	}
+}
+
+// savedH is the height worth remembering: the full one, even while folded,
+// so the panel reopens at the size it was really given.
+func (w *LyricsWindow) savedH() int {
+	if w.strip && w.fullH > 0 {
+		return w.fullH
+	}
+	return w.win.h
+}
+
+// lineProgress is how far the playhead is through line i, from its own
+// timestamp to the next one's, 0..1. It is a line-level measure - the only
+// timing LRCLIB actually provides - which is why strip mode shows it as a
+// bar under the line rather than as words lighting up one by one.
+func (w *LyricsWindow) lineProgress(i int, pos time.Duration) float64 {
+	if w.doc == nil || !w.doc.Synced || i < 0 || i >= len(w.doc.Lines) {
+		return 0
+	}
+	start := w.doc.Lines[i].At
+	dur := w.estimateLineDur(w.doc.Lines, i)
+	if dur <= 0 {
+		return 0
+	}
+	return clamp01(float64(pos-start) / float64(dur))
 }

@@ -872,14 +872,18 @@ func (o *OSD) advance(now time.Time) (frameState, transform, bool) {
 		st.slide = 1
 	}
 
+	if st.kind == KindTrack && st.pending {
+		// The new track's details are still on the way: the skeleton rows
+		// and the cover shimmer, the same "loading" the queue card uses.
+		st.shimmer = shimmerPhase(now)
+	}
 	if st.kind == KindPeek {
 		st.peekFrom = peekWindow(o.selected, len(o.queue))
 		end := min(st.peekFrom+peekRows, len(o.queue))
 		for i := st.peekFrom; i < end; i++ {
 			if st.queueArt[i] == nil {
 				// Something is still loading: run the shimmer.
-				st.shimmer = math.Mod(float64(now.UnixMilli()), float64(shimmerPeriod/time.Millisecond)) /
-					float64(shimmerPeriod/time.Millisecond)
+				st.shimmer = shimmerPhase(now)
 				break
 			}
 		}
@@ -984,4 +988,10 @@ func peekWindow(selected, n int) int {
 	}
 	start := selected - (peekRows - 2)
 	return max(0, min(start, n-peekRows))
+}
+
+// shimmerPhase is where the loading glint is in its sweep at now, 0..1.
+func shimmerPhase(now time.Time) float64 {
+	period := float64(shimmerPeriod / time.Millisecond)
+	return math.Mod(float64(now.UnixMilli()), period) / period
 }

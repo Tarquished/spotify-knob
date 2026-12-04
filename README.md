@@ -204,8 +204,10 @@ Ini juga jalan walau kartunya lagi nggak tampil, selama lagu terakhir yang diket
 - **Angkanya muter kayak odometer.** Tiap klik, digit yang berubah gulung keluar dan digit baru gulung masuk searah puteran (naik = angka naik), di dalam jendela setinggi digitnya. Digit yang nggak berubah diem.
 - **Zona panas di ujung atas.** Dari 85% ke atas, segmen-segmen teratas makin hangat ke arah amber kayak meter mixer. Pas belum nyala pun zona itu udah keliatan samar, jadi lo tau dari jauh di mana "keras"-nya mulai.
 - **Kartunya kebawa warna cover.** Grafit kartunya dicampur warna cover sekitar 3%: cover merah bikin kartunya agak hangat, cover biru agak dingin. Cukup buat nyambung sama panel lirik, nggak sampai keliatan berwarna.
-- **Kalau panel lirik lagi kebuka, volumenya pindah ke header panel.** Bukan kartu kedua di bawah layar, tapi kapsul kecil di kanan header: speaker yang gelombangnya nambah sesuai level (1–3, sisanya bayangan tipis; 0% jadi speaker dicoret), 12 batang yang makin tinggi kayak irisan volume (dua teratas amber), dan angkanya. Muncul sambil geser masuk dari kanan, nyembunyiin kontrol header selama tampil, dan ilang 1,5 detik setelah klik terakhir. Klik di kapsulnya cuma nge-drag panel; nggak bisa nyenggol tombol tutup yang ada di bawahnya.
+- **Kalau panel lirik lagi kebuka, volumenya pindah ke panel.** Bukan kartu kedua di bawah layar, dan bukan kapsul yang ditempel: volumenya ngegantiin baris artis di bawah judul, satu baris di kolom teks yang sama. Isinya speaker yang gelombangnya nambah sesuai level (0% jadi dicoret), meter 20 segmen yang sama persis kayak kartu volume, dan angka yang muter kayak odometer. Kilau/bayangan segmen dan zona amber-nya juga sama. Jadi volume itu satu benda yang sama di mana pun munculnya. Di mode strip, volumenya ngegantiin baris lirik. Muncul sambil naik sedikit ke tempatnya, nyembunyiin kontrol header selama tampil, dan ilang 1,5 detik setelah klik terakhir.
 - **Cover sama kayak di panel lirik.** Bayangan halus di bawah cover, plus garis tepi terang di luar dan gelap di dalam. Cover gelap nggak tenggelam ke kartu, cover putih nggak keliatan kayak lubang. Dua tempat itu pakai fungsi yang sama, jadi nggak bisa beda sendiri.
+
+Selama kartu ganti lagu masih nunggu detail lagu barunya, baris abu-abu penggantinya punya kilau yang nyapu pelan (baris kedua sedikit telat dari yang pertama, jadi kebaca satu sapuan), plus kilau yang sama di cover. Bahasa "lagi dimuat"-nya sama kayak cover yang belum kemuat di kartu antrean.
 
 ### Progress lagu
 
@@ -390,6 +392,27 @@ Ada dua perbaikan yang nyambung:
 - **Titik intro.** Selama intro lebih dari 2 detik, titik napas yang biasa nandain jeda antar-bait muncul di atas baris pertama, lalu fade di detik terakhir sebelum baris itu dinyanyiin. Panelnya keliatan "nunggu lagu", bukan macet.
 - **Mode ambient lebih rapi.** Cover sekarang di-blur dari 16 piksel (bukan 6), jadi hasilnya warna yang nyebar halus, bukan gumpalan kasar. Kecerahannya disamain ke level gelap yang sama buat semua cover, jadi cover terang juga jadi kartu gelap bernuansa warnanya, bukan abu-abu dengan teks putih di atasnya.
 - **Cover kebaca sebagai gambar.** Ada bayangan tipis di bawah thumbnail dan garis gelap tipis di tepi dalam, jadi cover putih nggak keliatan kayak lubang putih di panel.
+
+### Mode strip: panel dilipat jadi satu baris
+
+Klik dua kali di header, panelnya dilipat jadi strip tipis yang cuma nampilin baris yang lagi dinyanyiin di samping cover kecil. Klik dua kali lagi, kebuka balik ke tinggi semula. Cocok buat main game atau kerja: liriknya tetap di pojok mata tanpa makan layar.
+
+- **Lipatannya tiga ketukan**: isi lama pudar, kartunya berubah tinggi dalam keadaan kosong, isi baru muncul (~0,44 detik). Kalau layout-nya dipaksa ngikutin tiap tinggi di antaranya, header, isi, dan footer bakal kegencet jadi satu strip di tengah lipatan; yang ini kebaca sebagai kartunya sendiri yang berubah bentuk.
+- **Garis tipis di bawah baris** keisi pelan-pelan selama baris itu dinyanyiin. LRCLIB cuma ngasih waktu per baris, bukan per kata, jadi ini versi jujur dari highlight karaoke. Alasan yang sama bikin baris yang kepanjangan geser pelan-pelan ngikutin progresnya, dengan tepi kiri-kanan yang memudar (bukan kepotong di tengah huruf).
+- **Ganti baris**: baris lama naik keluar, baris baru naik masuk. Pas intro atau jeda, muncul titik napas lalu baris berikutnya dalam warna redup sebagai bocoran.
+- **Progress lagu** jadi garis tipis di tepi bawah strip, ngikutin lengkungan kartunya.
+- Seluruh strip bisa di-drag; satu-satunya tombol cuma tutup (muncul pas di-hover). Tinggi yang disimpan tetep tinggi penuh, jadi panel dibuka lagi dengan ukuran aslinya.
+
+### Pas lagu di-pause
+
+Panelnya ikut "diem", bukan keliatan macet:
+
+- Bar aksen di samping baris aktif membelah jadi tanda pause (dua bar pendek). Bukan ikon yang ditempel; bar-nya sendiri yang memendek dan membelah, dan balik nyatu pas diputer lagi.
+- Lirik sedikit meredup (baris aktif paling sedikit), glow header berhenti bernapas, dan isi rel progress ikut kalem.
+- Jam waktu berjalan di footer berkedip pelan kayak display CD player yang lagi pause. Kalau efek dimatiin, jamnya cuma redup tanpa kedip.
+- Di mode strip juga: tanda pause, garis progress jadi abu-abu.
+
+Panel tahu status pause dari polling Spotify tiap 2 detik selama panel kebuka, jadi bisa telat sampai 2 detik.
 
 ### Matiin semua efek
 
@@ -579,7 +602,10 @@ Yang dicover:
 - **Ganti cover** — skip waktu kartu tampil geser cover lama ke arah yang bener, nggak ada animasi kalau sebelum dan sesudahnya sama-sama nggak ada cover, dan animasinya bersih sendiri; lagu yang durasinya udah habis nggak dianggap masih diputer
 - **Antrean panjang** — jendela scroll nyimpen satu baris lookahead dan berhenti di ujung daftar
 - **Zona panas** — mulai di segmen yang dinyalain 85% dan naik ke panas penuh di segmen teratas
-- **Kapsul volume di panel lirik** — muncul pas klik, cue arah cuma kalau kapsulnya udah tampil, klik di kapsul jadi drag (bukan tutup panel), dan ilang setelah hold-nya habis
+- **Volume di panel lirik** — muncul pas klik, cue arah cuma kalau volumenya udah tampil, dan ilang setelah hold-nya habis
+- **Mode strip** — klik dua kali di header ngelipat panel (klik pertama yang jadi drag nggak dihitung), tinggi di tengah lipatan ada di antara dua ukuran, lipat lalu buka balik ke tinggi persis semula, tinggi yang disimpan tetep tinggi penuh, langsung tanpa animasi kalau efek mati, urutan pudar–kosong–muncul di lipatan, seluruh strip bisa di-drag kecuali tombol tutup dan nggak ada grip resize, dan strip kegambar tanpa panic di intro, tengah baris, jeda, setelah lagu habis, waktu volume tampil, dan waktu lirik masih dimuat
+- **Pause** — tampilan pause masuk pas lagu berhenti dan keluar lagi pas diputer; progres per baris dihitung dari timestamp baris itu ke baris berikutnya
+- **Skeleton kartu ganti lagu** — kilau jalan selama detail lagu masih dimuat dan berhenti begitu lagunya ketauan
 - **Config** — BOM dari Notepad ditoleransi, UTF-16 ditolak dengan pesan yang jelas, key yang absen tetep pakai default
 - **Riwayat lagu** — mundur berkali-kali jalan beneran, cabang baru ngebuang riwayat di depannya, dan ada batas maksimal
 - **Warna aksen** — nolak background gelap, jatuh ke hijau Spotify kalau cover-nya monokrom

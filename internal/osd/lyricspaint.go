@@ -2,9 +2,13 @@ package osd
 
 import (
 	"fmt"
+	"image"
 	"image/color"
 	"math"
+	"strings"
 	"time"
+
+	"golang.org/x/image/font"
 )
 
 // Painting and input for the lyrics panel.
@@ -33,7 +37,9 @@ func (w *LyricsWindow) render() {
 	cx, cy, cw, ch := m, m, W-2*m, H-2*m
 	rad := w.px(lyrRadius)
 
-	accent := w.liveAccent(time.Now())
+	now := time.Now()
+	accent := w.liveAccent(now)
+	stripShown, shown := w.contentPhase(now)
 
 	// A soft ring instead of a blurred shadow. The panel is resizable, and a
 	// real drop shadow would mean re-blurring a 900x1100 mask on every frame
@@ -60,10 +66,13 @@ func (w *LyricsWindow) render() {
 	// same as before this existed.
 	bloomAlpha := 0.20
 	if w.pulsePeriod > 0 && !w.calm() {
-		bloomAlpha = 0.16 + 0.09*pulseBreath(w.position(time.Now()), w.pulsePeriod)
+		bloomAlpha = 0.16 + 0.09*pulseBreath(w.position(now), w.pulsePeriod)
 	}
-	p.blitMask(w.bloomMask(cx+w.px(48), cy+w.px(30), w.px(240), cx, cy, cw, ch, rad),
-		scaleAlpha(premul(accent), bloomAlpha))
+	// Paused, the glow stops breathing and settles a little lower: the song
+	// is holding its breath.
+	bloomAlpha += (0.14 - bloomAlpha) * w.pauseLevel
+	bloom := w.bloomMask(cx+w.px(48), cy+w.px(30), w.px(240), cx, cy, cw, ch, rad)
+	p.blitMask(bloom, scaleAlpha(premul(accent), bloomAlpha))
 
 	p.blitMask(w.borderRingMask(cx, cy, cw, ch, rad), colBorder)
 
@@ -73,10 +82,30 @@ func (w *LyricsWindow) render() {
 	p.roundRectRev(cx, cy+edge, cw, ch-edge, rad-edge)
 	p.flat(colTopEdge)
 
-	w.drawHeader(cx, cy, cw, accent)
-	w.drawBody(accent)
-	w.drawFooter(cx, cy+ch, cw, accent)
-	w.drawGrip(cx+cw, cy+ch)
+	if shown > 0 {
+		if stripShown {
+			w.drawStrip(cx, cy, cw, ch, accent)
+		} else {
+			w.drawHeader(cx, cy, cw, accent)
+			w.drawBody(accent)
+			w.drawFooter(cx, cy+ch, cw, accent)
+			w.drawGrip(cx+cw, cy+ch)
+		}
+	}
+	if shown < 1 {
+		// Mid-fold: lay the card's own surface back over the content in
+		// proportion, which fades the content into the card without every
+		// drawing routine needing an alpha of its own.
+		p.begin(cx, cy, cw, ch)
+		p.roundRect(cx, cy, cw, ch, rad)
+		if bg != nil {
+			p.picture(bg, cx, cy, 1-shown)
+		} else {
+			p.linear(cx, cy, cx, cy+ch, scaleAlpha(colCardTop, 1-shown), scaleAlpha(colCardBottom, 1-shown))
+		}
+		p.blitMask(bloom, scaleAlpha(premul(accent), bloomAlpha*(1-shown)))
+		p.blitMask(w.borderRingMask(cx, cy, cw, ch, rad), scaleAlpha(colBorder, 1-shown))
+	}
 }
 
 // headerMetrics places the header's two controls. Like footerMetrics, it is
@@ -169,8 +198,8 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 	}
 	drawText(p.dst, titleFace, colText, textX, cy+w.px(29),
 		truncate(titleFace, title, textMax))
-	if w.track.Artist != "" {
-		drawText(p.dst, artistFace, colTextMuted, textX, cy+w.px(48),
+	if w.track.Artist != "" && w.volLevel < 0.996 {
+		drawText(p.dst, artistFace, scaleAlpha(colTextMuted, 1-w.volLevel), textX, cy+w.px(48),
 			truncate(artistFace, w.track.Artist, textMax))
 	}
 
@@ -182,8 +211,9 @@ func (w *LyricsWindow) drawHeader(cx, cy, cw float64, accent color.RGBA) {
 		w.drawOpacitySlider(sliderX, sliderY, sliderW, accent, ca)
 	}
 	if w.volLevel > 0.004 {
-		_, artY, artSize := w.coverRect()
-		w.drawVolumePill(closeX+closeR, artY+artSize/2, accent)
+		// The volume takes the artist line's place, under the title, in the
+		// same text column - part of the header rather than a chip on it.
+		w.drawVolumeLine(textX, cy+w.px(44), cx+cw-inset, accent)
 	}
 
 	div := cy + w.px(lyrHeaderH) - w.px(1)
@@ -489,6 +519,13 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 			d := math.Abs(mid-focusY) / bh
 			alpha *= 1 - 0.55*smoothstep(0.05, 0.55, d)
 		}
+		// Paused, the words step back - the sung line least - so the panel
+		// visibly rests rather than looking stuck mid-song.
+		if i == w.active {
+			alpha *= 1 - 0.22*w.pauseLevel
+		} else {
+			alpha *= 1 - 0.38*w.pauseLevel
+		}
 		if alpha <= 0.01 {
 			continue
 		}
@@ -502,13 +539,10 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 
 		if synced && i == w.active {
 			// A short accent bar in the left gutter, the one piece of colour
-			// in the body. It marks the line without recolouring the words.
-			barW := w.px(lyrActiveBarW)
-			barX := bx - w.px(15)
-			p := w.paint
-			p.begin(barX, top+w.px(3), barW, para.h-w.px(6))
-			p.roundRect(barX, top+w.px(3), barW, para.h-w.px(6), barW/2)
-			p.flat(scaleAlpha(premul(accent), alpha*0.95*enter))
+			// in the body. It marks the line without recolouring the words,
+			// and when the song is paused it splits into a pause sign.
+			w.drawActiveMark(bx-w.px(15), top+w.px(3), para.h-w.px(6),
+				top+w.lineH*0.5, scaleAlpha(premul(accent), alpha*0.95*enter))
 		}
 
 		// A brief upward nudge for the line just settling out of its active
@@ -653,6 +687,9 @@ func (w *LyricsWindow) drawFooter(cx, cardBottom, cw float64, accent color.RGBA)
 		col := colTextMuted
 		if w.scrubbing {
 			col = colText
+		} else if w.pauseLevel > 0 {
+			blink := lerpColor(colTextMuted, colText, 0.4) // a touch brighter, then blinking
+			col = lerpColor(col, scaleAlpha(blink, w.pauseBlink(time.Now())), w.pauseLevel)
 		}
 		baseline := midY + w.px(3.8)
 		drawText(p.dst, face, col, cx+pad, baseline, el)
@@ -683,7 +720,7 @@ func (w *LyricsWindow) drawFooter(cx, cardBottom, cw float64, accent color.RGBA)
 	p.begin(railX, y, fw, h)
 	p.roundRect(railX, y, fw, h, rad)
 	p.linear(railX, 0, railX+railW, 0,
-		scaleAlpha(premul(accent), 0.7), premul(lighten(accent, 0.25)))
+		scaleAlpha(premul(accent), 0.7-0.25*w.pauseLevel), scaleAlpha(premul(lighten(accent, 0.25)), 1-0.35*w.pauseLevel))
 
 	capR := w.px(3.6)
 	if w.railHot || w.scrubbing {
@@ -725,6 +762,16 @@ func (w *LyricsWindow) hitZone(x, y int) zone {
 	edge := w.px(lyrEdge)
 	grip := w.px(lyrGripSize)
 
+	if w.strip || !w.morphAt.IsZero() {
+		// Folded, the whole strip is a handle: it drags, and a double-click
+		// unfolds it. The close button is the only control on it.
+		sx, sy, sr := w.stripClose()
+		if math.Hypot(fx-sx, fy-sy) <= sr+w.px(4) {
+			return zoneClose
+		}
+		return zoneHeader
+	}
+
 	switch {
 	case fx > W-m-grip && fy > H-m-grip:
 		return zoneGripCorner
@@ -735,17 +782,6 @@ func (w *LyricsWindow) hitZone(x, y int) zone {
 	}
 
 	closeX, closeY, closeR, openX, sliderX, sliderW, sliderY := w.headerMetrics()
-	// While the volume pill covers the controls, it is not a way to reach
-	// them: a click on it must not close the panel through a button that is
-	// not visible. It behaves as plain header, which drags.
-	if w.volLevel > 0.3 {
-		pw, ph := w.volPillSize()
-		_, artY, artSize := w.coverRect()
-		right, mid := closeX+closeR, artY+artSize/2
-		if fx >= right-pw && fx <= right && fy >= mid-ph/2 && fy <= mid+ph/2 {
-			return zoneHeader
-		}
-	}
 	if math.Hypot(fx-closeX, fy-closeY) <= closeR+w.px(4) {
 		return zoneClose
 	}
@@ -821,6 +857,14 @@ func (w *LyricsWindow) onMouseDown(x, y int) {
 		w.sliding = true
 		w.slideTo(x)
 	case zoneHeader:
+		// A double-click on the header folds the panel to a single line, or
+		// unfolds it; a press that turns into a drag never counts toward one.
+		now := time.Now()
+		if !w.headerDownAt.IsZero() && now.Sub(w.headerDownAt) < lyrDoubleClickWindow {
+			w.toggleStrip(now)
+			return
+		}
+		w.headerDownAt = now
 		w.drag = dragMove
 	default:
 		w.drag = dragScroll
@@ -974,6 +1018,9 @@ func (w *LyricsWindow) onMouseMove(x, y int) {
 		w.win.x += dx
 		w.win.y += dy
 		w.dragX, w.dragY = sx, sy
+		if dx != 0 || dy != 0 {
+			w.headerDownAt = time.Time{} // a drag, not half of a double-click
+		}
 		w.clampToScreen()
 		w.dirty = true
 
@@ -1017,7 +1064,7 @@ func (w *LyricsWindow) onMouseUp() {
 	switch mode {
 	case dragMove, dragResize:
 		if w.opts.OnGeometry != nil {
-			w.opts.OnGeometry(w.win.x, w.win.y, w.win.w, w.win.h)
+			w.opts.OnGeometry(w.win.x, w.win.y, w.win.w, w.savedH())
 		}
 	case dragSeek:
 		w.commitSeek()
@@ -1126,45 +1173,270 @@ func (w *LyricsWindow) clampToScreen() {
 	}
 }
 
-// drawVolumePill is the knob's volume while the panel is open: a small
-// capsule at the right of the header, right-aligned to the close button and
-// centred on the cover. A speaker whose waves fill in with the level, a
-// ramp of bars that rise in height like a volume wedge, and the reading.
-// It glides in from the right as it fades up, and back out as it goes.
-func (w *LyricsWindow) drawVolumePill(right, midY float64, accent color.RGBA) {
+// drawActiveMark is the bar beside the line being sung: one slim accent bar
+// running the height of the line while the song plays, and two short bars -
+// a pause sign - centred on the line's first row while it is paused. The
+// one becomes the other: the bar shortens toward the row's middle as it
+// splits in two, following pauseLevel, so pausing reads as the mark itself
+// changing rather than an icon swapped in.
+func (w *LyricsWindow) drawActiveMark(x, top, h, rowMid float64, col color.RGBA) {
+	p := w.paint
+	pl := w.pauseLevel
+	barW := w.px(lyrActiveBarW)
+	ph := w.px(12)
+	split := w.px(2.6) * pl
+
+	bh := h + (ph-h)*pl
+	mid := top + h/2 + (rowMid-(top+h/2))*pl
+	y := mid - bh/2
+	x0, x1 := x-split, x+split
+
+	p.begin(x0, y, x1-x0+barW, bh)
+	p.roundRect(x0, y, barW, bh, barW/2)
+	if split > 0.05 {
+		p.roundRect(x1, y, barW, bh, barW/2)
+	}
+	p.flat(col)
+}
+
+// pauseBlink is the paused elapsed clock's brightness: a slow fade in and
+// out, the way a CD player's display blinks its time while paused. Steady
+// and dimmed instead when motion is off.
+func (w *LyricsWindow) pauseBlink(now time.Time) float64 {
+	if w.calm() {
+		return 0.55
+	}
+	t := float64(now.UnixMilli()%1600) / 1600
+	return 0.38 + 0.62*(0.5+0.5*math.Cos(2*math.Pi*t))
+}
+
+// stripClose places strip mode's close button: right end, vertically centred.
+func (w *LyricsWindow) stripClose() (x, y, r float64) {
+	m := w.px(lyrMargin)
+	cw := float64(w.win.w) - 2*m
+	r = w.px(10)
+	return m + cw - w.px(14) - r, m + w.px(lyrStripH)/2, r
+}
+
+// drawStrip is the panel folded to one line - the line being sung, beside a
+// small cover, and nothing else. It is for keeping the words in the corner
+// of your eye while a game or a document has the rest of the screen.
+//
+// Under the line, a hairline fills as the line plays: how far through it the
+// singer is. LRCLIB times lines, not words, so this is the honest version of
+// a karaoke highlight - and the same reason a line too long for the strip
+// pans along with that progress rather than word by word. Along the card's
+// bottom edge runs the song's own progress. When the line changes, the old
+// one rises out and the new one rises in, the strip's take on the hand-over
+// the full panel does.
+func (w *LyricsWindow) drawStrip(cx, cy, cw, ch float64, accent color.RGBA) {
+	p := w.paint
+	pos := w.position(time.Now())
+	rad := w.px(lyrRadius)
+	midY := cy + ch/2
+
+	pad := w.px(11)
+	size := ch - 2*pad
+	w.drawCover(cx+pad+w.px(2), cy+pad, size, accent)
+
+	textX := cx + pad + w.px(2) + size + w.px(19)
+	closeX, closeY, closeR := w.stripClose()
+	textR := closeX - closeR - w.px(10)
+
+	// The song's progress along the bottom edge, following the card's curve.
+	if dur := w.track.Duration; dur > 0 {
+		edge := w.px(2)
+		frac := clamp01(float64(pos) / float64(dur))
+		sliver := func(wd float64, col color.RGBA) {
+			p.begin(cx, cy+ch-edge*2, wd, edge*2)
+			p.roundRect(cx, cy, cw, ch, rad)
+			p.roundRectRev(cx, cy, cw, ch-edge, rad)
+			p.flat(col)
+		}
+		sliver(cw, rgba(255, 255, 255, 0.06))
+		sliver(cw*frac, lerpColor(scaleAlpha(premul(accent), 0.85), rgba(255, 255, 255, 0.30), w.pauseLevel))
+	}
+
+	if la := 1 - w.volLevel; la > 0.004 {
+		// The line gives way to the volume while it shows.
+		w.drawStripLine(textX, textR, cy, ch, pos, accent, la)
+	}
+	if w.volLevel > 0.004 {
+		w.drawVolumeLine(textX, midY, textR, accent)
+	}
+
+	if ca := w.chromeLevel * (1 - w.volLevel); ca > 0.004 {
+		w.drawClose(closeX, closeY, closeR, ca)
+	}
+}
+
+// drawStripLine draws strip mode's line between x and right, a = alpha.
+func (w *LyricsWindow) drawStripLine(x, right, cy, ch float64, pos time.Duration, accent color.RGBA, a float64) {
+	p := w.paint
+	now := time.Now()
+	midY := cy + ch/2
+	clip := clipTo(p.dst, x, cy+w.px(3), right-x, ch-w.px(6))
+	if clip == nil {
+		return
+	}
+	areaW := right - x
+
+	// Not following a synced song: the strip just names what is playing.
+	if w.state != docReady || w.doc == nil || !w.doc.Synced || len(w.doc.Lines) == 0 || w.doc.Instrumental {
+		title := w.track.Title
+		if title == "" {
+			title = "Nothing playing"
+		}
+		tf := w.fonts.face(semibold, w.px(15))
+		af := w.fonts.face(regular, w.px(12.5))
+		t := truncate(tf, title, areaW)
+		drawText(clip, tf, scaleAlpha(colText, a), x, midY+w.px(5), t)
+		if w.track.Artist != "" {
+			ax := x + measure(tf, t) + w.px(8)
+			if rest := right - ax; rest > w.px(30) {
+				drawText(clip, af, scaleAlpha(colTextMuted, a), ax, midY+w.px(5),
+					truncate(af, "· "+w.track.Artist, rest))
+			}
+		}
+		return
+	}
+
+	big := w.fonts.face(semibold, w.px(16.5))
+	small := w.fonts.face(semibold, w.px(14.5))
+	pauseDim := 1 - 0.25*w.pauseLevel
+
+	// One slot of the strip for line i: its words, or - for the intro and
+	// the rests between verses - breathing dots and then the next words to
+	// come, dimmed as a preview.
+	draw := func(i int, dy, alpha float64) {
+		if alpha <= 0.01 {
+			return
+		}
+		text, col, dots := "", colLyrActive, false
+		switch {
+		case i < 0:
+			dots, text, col = true, nextWords(w.doc.Lines, 0), colLyrNext
+		case strings.TrimSpace(w.doc.Lines[i].Text) == "":
+			dots, text, col = true, nextWords(w.doc.Lines, i+1), colLyrNext
+		default:
+			text = w.doc.Lines[i].Text
+		}
+		col = scaleAlpha(col, alpha*a*pauseDim)
+
+		tx := x
+		if dots {
+			w.drawRest(x, midY+dy, accent, alpha*a)
+			tx = x + w.px(40)
+		}
+		if text == "" {
+			return
+		}
+		face := big
+		if measure(face, text) > right-tx {
+			face = small
+		}
+		tw := measure(face, text)
+		lp := 0.0
+		if !dots {
+			lp = w.lineProgress(i, pos)
+		}
+		offset := 0.0
+		if over := tw - (right - tx); over > 0 {
+			if dots {
+				text = truncate(face, text, right-tx)
+				tw = measure(face, text)
+			} else {
+				// Too long for the strip: pan along it as the line plays,
+				// so its end is in view by the time it is sung.
+				offset = over * smoothstep(0.08, 0.92, lp)
+			}
+		}
+		if dots {
+			drawText(clip, face, col, tx, midY+w.px(5.5)+dy, text)
+			return
+		}
+		if offset > 0 || tw > right-tx {
+			// Panning: the words slide under soft edges instead of being
+			// sliced off mid-letter at the strip's ends.
+			w.drawFadedText(face, col, tx, right, midY+w.px(3)+dy, tx-offset, text,
+				offset > 0.5, tw-offset > right-tx+0.5)
+		} else {
+			drawText(clip, face, col, tx-offset, midY+w.px(3)+dy, text)
+		}
+
+		// The line's own progress, a hairline under the words.
+		uw := math.Min(tw, right-tx)
+		uy := midY + w.px(11) + dy
+		uh := math.Max(1, w.px(1.6))
+		p.begin(tx, uy, uw, uh)
+		p.roundRect(tx, uy, uw, uh, uh/2)
+		p.flat(scaleAlpha(rgba(255, 255, 255, 0.10), alpha*a))
+		if lp > 0 {
+			fill := lerpColor(premul(accent), rgba(255, 255, 255, 0.45), w.pauseLevel)
+			p.begin(tx, uy, uw*lp, uh)
+			p.roundRect(tx, uy, uw*lp, uh, uh/2)
+			p.flat(scaleAlpha(fill, alpha*a))
+		}
+	}
+
+	// The active mark sits in the gutter before the words; it does not move
+	// with the hand-over, only its brightness follows the line under it.
+	if cur := w.active; cur >= 0 && strings.TrimSpace(w.doc.Lines[cur].Text) != "" {
+		w.drawActiveMark(x-w.px(10), midY-w.px(9.5), w.px(19), midY-w.px(2.5),
+			scaleAlpha(premul(accent), 0.95*a))
+	}
+
+	travel := w.px(16)
+	if w.prevActive >= 0 && !w.calm() {
+		if d := now.Sub(w.prevActiveAt); d < lyrPushDur {
+			t := easeOutCubic(float64(d) / float64(lyrPushDur))
+			draw(w.prevActive, -travel*t, 1-t)
+			draw(w.active, travel*(1-t), t)
+			return
+		}
+	}
+	draw(w.active, 0, 1)
+}
+
+// nextWords is the text of the first non-blank line at or after i.
+func nextWords(lines []LyricLine, i int) string {
+	for ; i >= 0 && i < len(lines); i++ {
+		if t := strings.TrimSpace(lines[i].Text); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+// drawVolumeLine is the knob's volume inside the panel: a speaker, the same
+// twenty-segment meter as the volume card, and the reading - one row in the
+// text column, centred on midY. In the full panel it stands in for the
+// artist line under the title; folded, for the line of lyrics. Being the
+// card's own meter rather than a chip of its own is what makes it read as
+// part of the panel: the same object wherever the volume shows.
+//
+// It rises a few pixels into place as it fades in, and the card's click cues
+// run on it too: the segment that just lit flashes, one that just went out
+// leaves a ghost, the reading rolls, and the top of the dial warms to amber.
+func (w *LyricsWindow) drawVolumeLine(x, midY, right float64, accent color.RGBA) {
 	p := w.paint
 	a := w.volLevel
 	e := 1 - (1-a)*(1-a)*(1-a)
-	right += w.px(10) * (1 - e) // glides in from the right
+	midY += w.px(5) * (1 - e)
 	v := w.volValue
+	muted := v <= 0
 
-	pctFace := w.fonts.face(semibold, w.px(12.5))
-	padL, padR := w.px(11), w.px(13)
-	iconS := w.px(13)
-	iconW := iconS * speakerAspect
-	barW, barGap := w.px(3), w.px(2.2)
-	pw, h := w.volPillSize()
-	x, y := right-pw, midY-h/2
-
-	// The capsule: a raised, nearly opaque chip, so it reads over the
-	// header's glow and the ambient backdrop alike.
-	p.begin(x, y, pw, h)
-	p.roundRect(x, y, pw, h, h/2)
-	p.linear(x, y, x, y+h, scaleAlpha(rgba(44, 44, 52, 0.96), a), scaleAlpha(rgba(30, 30, 36, 0.96), a))
-	p.begin(x, y, pw, h)
-	p.roundRect(x, y, pw, h, h/2)
-	p.roundRectRev(x+1, y+1, pw-2, h-2, h/2-1)
-	p.flat(scaleAlpha(rgba(255, 255, 255, 0.11), a))
-
-	// Speaker: waves light up with the level, the rest stay as faint ghosts
-	// so the icon always has the same shape. At zero, a cross instead.
-	ix, iy := x+padL, midY-iconS/2
-	p.begin(ix, iy, iconW+w.px(2), iconS)
-	speakerBody(p, ix, iy, iconS)
+	// Speaker: waves light with the level, the rest stay as faint ghosts so
+	// the icon keeps one shape. Muted, a cross instead.
+	s := w.px(13)
+	iy := midY - s/2
+	iw := s*speakerAspect + w.px(3)
+	p.begin(x, iy, iw, s)
+	speakerBody(p, x, iy, s)
 	p.flat(scaleAlpha(colText, a))
-	if v <= 0 {
-		p.begin(ix, iy, iconW+w.px(2), iconS)
-		speakerCross(p, ix, iy, iconS)
+	if muted {
+		p.begin(x, iy, iw, s)
+		speakerCross(p, x, iy, s)
 		p.flat(scaleAlpha(colTextMuted, a))
 	} else {
 		waves := 1
@@ -1174,80 +1446,145 @@ func (w *LyricsWindow) drawVolumePill(right, midY float64, accent color.RGBA) {
 		if v >= 67 {
 			waves = 3
 		}
-		p.begin(ix, iy, iconW+w.px(4), iconS)
-		speakerWaves(p, ix, iy, iconS, 0, waves)
+		p.begin(x, iy, iw, s)
+		speakerWaves(p, x, iy, s, 0, waves)
 		p.flat(scaleAlpha(colText, a))
 		if waves < 3 {
-			p.begin(ix, iy, iconW+w.px(4), iconS)
-			speakerWaves(p, ix, iy, iconS, waves, 3)
+			p.begin(x, iy, iw, s)
+			speakerWaves(p, x, iy, s, waves, 3)
 			p.flat(scaleAlpha(rgba(255, 255, 255, 0.18), a))
 		}
 	}
 
-	// The wedge: bars grow from short to tall, so the meter reads as volume
-	// at a glance even without the number. Lit bars carry the accent and warm
-	// toward amber at the top, like the volume card's meter.
-	lit := volBarsLit(v)
-	flash, up := 0.0, false
-	lo, hi := 0, 0
+	// The reading, right-aligned in a slot sized for "100%".
+	face := w.fonts.face(semibold, w.px(13))
+	slot := measureTabular(face, "100%")
+	roll, from := 1.0, v
+	if !w.volChangedAt.IsZero() && !w.calm() {
+		if t := float64(time.Since(w.volChangedAt)) / float64(rollDur); t < 1 {
+			roll, from = t, w.volFrom
+		}
+	}
+	col := colText
+	if muted {
+		col = colTextMuted
+	}
+	drawRollingReading(p.dst, face, scaleAlpha(col, a), right, midY+w.px(4.6), from, v, roll)
+
+	// The meter between them.
+	const n = 20
+	mx := x + iw + w.px(9)
+	mw := right - slot - w.px(12) - mx
+	if mw < n*w.px(3) {
+		return
+	}
+	gap := w.px(2.4)
+	segW := (mw - gap*(n-1)) / n
+	segH := w.px(7)
+	segY := midY - segH/2
+	litFor := func(v int) int {
+		l := int(clamp01(float64(v)/100)*n + 0.5)
+		if v > 0 && l == 0 {
+			l = 1
+		}
+		return l
+	}
+	lit := litFor(v)
+
+	flash, up, lo, hi := 0.0, false, 0, 0
 	if !w.volChangedAt.IsZero() && !w.calm() {
 		if t := float64(time.Since(w.volChangedAt)) / float64(lyrVolFlash); t < 1 {
 			flash = (1 - t) * (1 - t)
-			from, to := volBarsLit(w.volFrom), lit
-			up = to > from
-			lo, hi = min(from, to), max(from, to)
+			f := litFor(w.volFrom)
+			up = lit > f
+			lo, hi = min(f, lit), max(f, lit)
 		}
 	}
-	mx := ix + iconW + w.px(9)
-	minH, maxH := w.px(4), w.px(14)
-	base := midY + maxH/2
-	for i := 0; i < lyrVolBars; i++ {
-		f := float64(i) / float64(lyrVolBars-1)
-		bh := minH + (maxH-minH)*f
-		bx := mx + float64(i)*(barW+barGap)
-		by := base - bh
-		heat := 0.0
-		if hot := lyrVolBars * 85 / 100; i >= hot {
-			heat = float64(i-hot+1) / float64(lyrVolBars-hot)
-		}
-		shape := func() {
-			p.begin(bx, by, barW, bh)
-			p.roundRect(bx, by, barW, bh, barW/2)
-		}
+
+	track := rgba(255, 255, 255, 0.13)
+	if muted {
+		track = rgba(255, 255, 255, 0.07)
+	}
+	for i := 0; i < n; i++ {
+		sx := mx + float64(i)*(segW+gap)
+		heat := segHeat(i, n)
 		flashing := flash > 0 && i >= lo && i < hi
-		shape()
+		seg := func() {
+			p.begin(sx, segY, segW, segH)
+			p.roundRect(sx, segY, segW, segH, w.px(1.5))
+		}
+		seg()
 		switch {
 		case i < lit:
-			p.flat(scaleAlpha(premul(lerpColor(accent, colHot, 0.7*heat)), a))
+			p.linear(mx, 0, mx+mw, 0, scaleAlpha(premul(accent), a), scaleAlpha(premul(lighten(accent, 0.3)), a))
+			if heat > 0 {
+				seg()
+				p.flat(scaleAlpha(colHot, (0.25+0.6*heat)*a))
+			}
 			if flashing && up {
-				shape()
-				p.flat(scaleAlpha(rgba(255, 255, 255, 0.65*flash), a))
+				seg()
+				p.flat(scaleAlpha(rgba(255, 255, 255, 0.6*flash), a))
 			}
 		case flashing:
-			p.flat(scaleAlpha(lerpColor(rgba(255, 255, 255, 0.14), scaleAlpha(premul(accent), 0.6), flash), a))
+			p.flat(scaleAlpha(lerpColor(track, scaleAlpha(premul(accent), 0.55), flash), a))
 		default:
-			p.flat(scaleAlpha(rgba(255, 255, 255, 0.14), a))
+			p.flat(scaleAlpha(track, a))
+			if heat > 0 && !muted {
+				seg()
+				p.flat(scaleAlpha(colHot, (0.05+0.05*heat)*a))
+			}
 		}
 	}
-
-	// The reading, tabular and right-aligned inside its fixed slot.
-	pct := fmt.Sprintf("%d%%", v)
-	col := colText
-	if v <= 0 {
-		col = colTextMuted
-	}
-	tw := measureTabular(pctFace, pct)
-	drawTabular(p.dst, pctFace, scaleAlpha(col, a), x+pw-padR-tw, midY+w.px(4.5), pct)
 }
 
-// volPillSize is the volume pill's width and height, shared by the painter
-// and the hit test. The reading's slot is sized for "100%" so the pill keeps
-// one width at every volume.
-func (w *LyricsWindow) volPillSize() (pw, h float64) {
-	pctFace := w.fonts.face(semibold, w.px(12.5))
-	iconW := w.px(13) * speakerAspect
-	meterW := lyrVolBars*w.px(3) + (lyrVolBars-1)*w.px(2.2)
-	readW := measureTabular(pctFace, "100%")
-	pw = w.px(11) + iconW + w.px(9) + meterW + w.px(11) + readW + w.px(13)
-	return pw, w.px(30)
+// drawFadedText draws text at textX on baseline, visible only between left
+// and right, fading out over a short distance at whichever of those edges
+// it runs past. The text goes onto a scratch layer first, the ramp is
+// applied to that layer's alpha, and the layer is laid onto the frame - so
+// only the words fade, never the card behind them.
+func (w *LyricsWindow) drawFadedText(face font.Face, col color.RGBA, left, right, baseline, textX float64, text string, fadeL, fadeR bool) {
+	m := face.Metrics()
+	top := baseline - float64(m.Ascent)/64 - 2
+	h := float64(m.Ascent+m.Descent)/64 + 4
+	iw, ih := int(math.Ceil(right-left))+1, int(math.Ceil(h))+1
+	if iw <= 0 || ih <= 0 {
+		return
+	}
+	if w.fadeLayer == nil || w.fadeLayer.Bounds().Dx() < iw || w.fadeLayer.Bounds().Dy() < ih {
+		w.fadeLayer = image.NewRGBA(image.Rect(0, 0, iw+64, ih+16))
+	}
+	layer := w.fadeLayer.SubImage(image.Rect(0, 0, iw, ih)).(*image.RGBA)
+	for y := 0; y < ih; y++ {
+		row := layer.Pix[y*layer.Stride : y*layer.Stride+iw*4]
+		for i := range row {
+			row[i] = 0
+		}
+	}
+	ox, oy := math.Floor(left), math.Floor(top)
+	drawText(layer, face, col, textX-ox, baseline-oy, text)
+
+	ramp := w.px(22)
+	for x := 0; x < iw; x++ {
+		f := 1.0
+		if fadeL {
+			f = math.Min(f, clamp01(float64(x)/ramp))
+		}
+		if fadeR {
+			f = math.Min(f, clamp01(float64(iw-1-x)/ramp))
+		}
+		if f >= 1 {
+			continue
+		}
+		f = f * f * (3 - 2*f)
+		for y := 0; y < ih; y++ {
+			i := y*layer.Stride + x*4
+			for k := 0; k < 4; k++ {
+				layer.Pix[i+k] = uint8(float64(layer.Pix[i+k]) * f)
+			}
+		}
+	}
+	p := w.paint
+	p.begin(ox, oy, float64(iw), float64(ih))
+	p.roundRect(ox, oy, float64(iw), float64(ih), 0)
+	p.picture(layer, ox, oy, 1)
 }

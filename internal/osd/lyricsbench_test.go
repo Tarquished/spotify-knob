@@ -93,3 +93,26 @@ func BenchmarkLyricsRenderInstrumentalRebuild(b *testing.B) {
 		w.render()
 	}
 }
+
+// Mid-fold the card changes height every frame, so the cached backdrop and
+// rings are rebuilt each time - the worst case strip mode adds.
+func BenchmarkLyricsRenderFolding(b *testing.B) {
+	w := panelForBench()
+	start := time.Now()
+	w.toggleStrip(start)
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w.stepMorph(start.Add(time.Duration(i%100) * lyrMorphDur / 100))
+		w.render()
+	}
+}
+
+func BenchmarkLyricsRenderStrip(b *testing.B) {
+	w := panelForBench()
+	w.strip = true
+	w.win.h = w.stripWinH()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w.render()
+	}
+}
