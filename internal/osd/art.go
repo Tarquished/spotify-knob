@@ -166,6 +166,11 @@ func accentJourney(src image.Image) []color.RGBA {
 		return out
 	}
 
+	// A strip with no colour of its own - the white border of a mostly
+	// white cover, say - takes the whole cover's accent rather than the
+	// generic Spotify green accentFrom falls back to. Without this a white
+	// cover with one blue figure in it drifted to green for most of the song.
+	whole := accentFrom(src)
 	out := make([]color.RGBA, stops)
 	for i := 0; i < stops; i++ {
 		x0 := b.Min.X + i*w/stops
@@ -174,7 +179,11 @@ func accentJourney(src image.Image) []color.RGBA {
 			x1 = x0 + 1
 		}
 		strip := image.Rect(x0, b.Min.Y, x1, b.Max.Y)
-		out[i] = accentFrom(sub.SubImage(strip))
+		c, ok := accentOpinion(sub.SubImage(strip))
+		if !ok {
+			c = whole
+		}
+		out[i] = c
 	}
 	return out
 }
@@ -187,6 +196,18 @@ func accentJourney(src image.Image) []color.RGBA {
 // the colour wheel so red does not cancel with magenta, and the result is
 // pushed into a band that stays readable on a dark card.
 func accentFrom(src image.Image) color.RGBA {
+	c, ok := accentOpinion(src)
+	if !ok {
+		return colAccentFallback
+	}
+	return c
+}
+
+// accentOpinion is accentFrom without the fallback: ok is false when src has
+// no colourful pixel to vote with at all (a white or grey patch, say), so a
+// caller sampling only part of a cover can tell "this part has no colour"
+// apart from "this part is Spotify green".
+func accentOpinion(src image.Image) (color.RGBA, bool) {
 	const grid = 24
 	small := image.NewRGBA(image.Rect(0, 0, grid, grid))
 	xdraw.ApproxBiLinear.Scale(small, small.Bounds(), src, src.Bounds(), xdraw.Src, nil)
@@ -213,7 +234,7 @@ func accentFrom(src image.Image) color.RGBA {
 		}
 	}
 	if weight == 0 {
-		return colAccentFallback
+		return color.RGBA{}, false
 	}
 
 	h := math.Atan2(sinSum, cosSum) / (2 * math.Pi)
@@ -230,7 +251,7 @@ func accentFrom(src image.Image) color.RGBA {
 	l = math.Min(l, 0.68)
 
 	r, g, b := hslToRGB(h, s, l)
-	return color.RGBA{R: uint8(r * 255), G: uint8(g * 255), B: uint8(b * 255), A: 255}
+	return color.RGBA{R: uint8(r * 255), G: uint8(g * 255), B: uint8(b * 255), A: 255}, true
 }
 
 func rgbToHSL(r, g, b float64) (h, s, l float64) {

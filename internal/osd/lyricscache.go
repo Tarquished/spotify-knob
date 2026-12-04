@@ -5,6 +5,7 @@ import (
 	"image"
 	"image/color"
 	"math"
+	"time"
 
 	"golang.org/x/image/vector"
 )
@@ -28,6 +29,171 @@ type lyricsCache struct {
 
 	bgImg *image.RGBA
 	bgKey string
+
+	// The card background with the instrumental wash baked over it. See
+	// backdrop.
+	washImg *image.RGBA
+	washKey string
+}
+
+// washStep is how often the instrumental wash is rebuilt while it drifts.
+// Its orbit takes about two minutes, so ten positions a second is already
+// far finer than any movement the eye can pick out.
+const washStep = 100 * time.Millisecond
+
+// backdrop is the card's fill for this frame: the cached background, with
+// the instrumental wash baked over it while one is showing (see inLongGap
+// and restLevel).
+//
+// The wash used to be painted straight onto the frame as two full-card
+// radial gradients - a square root per pixel, twice, every frame - which
+// measured at about 3.4ms a frame on its own and pushed the panel past its
+// 144fps budget for as long as an intro lasted. It drifts far too slowly to
+// need that: it is now rebuilt at most every washStep, from a small
+// low-resolution version scaled up (it is a soft blur either way, so the
+// low resolution is invisible), and every frame in between just reuses it.
+// No corner clipping is needed here: the card's own rounded path clips this
+// image like it clips the plain background.
+func (w *LyricsWindow) backdrop(cw, ch int, accent color.RGBA) *image.RGBA {
+	bg := w.cardBackground(cw, ch)
+	if bg == nil || w.restLevel <= 0.004 {
+		return bg
+	}
+	pos := w.position(time.Now())
+	level := math.Round(w.restLevel*32) / 32
+	key := fmt.Sprintf("%s|%d|%.3f|%v", w.lc.bgKey, pos/washStep, level, accent)
+	if key == w.lc.washKey && w.lc.washImg != nil {
+		return w.lc.washImg
+	}
+
+	img := w.lc.washImg
+	if img == nil || img.Bounds() != bg.Bounds() {
+		img = image.NewRGBA(bg.Bounds())
+	}
+	copy(img.Pix, bg.Pix)
+	small := buildWash(cw, ch, float64(pos)/float64(time.Second), level, accent)
+	upscaleOver(img, small, washScale)
+
+	w.lc.washImg, w.lc.washKey = img, key
+	return img
+}
+
+// washScale is how much smaller than the card the wash is computed before
+// being scaled up over it.
+const washScale = 8
+
+// upscaleOver bilinearly scales src up by an integer factor and composites
+// it source-over onto dst, both premultiplied, src's pixel (x, y) covering
+// dst's block starting at (x*factor, y*factor) and centred at its middle.
+//
+// A general-purpose scaler did this job first and was most of a rebuild's
+// cost - about 5ms for a full card. This one knows its inputs: integer
+// factor, RGBA both sides, so per row it only blends two precomputed source
+// rows and per pixel only two neighbours, in fixed point.
+func upscaleOver(dst, src *image.RGBA, factor int) {
+	db, sb := dst.Bounds(), src.Bounds()
+	sw, sh := sb.Dx(), sb.Dy()
+	if sw < 2 || sh < 2 || factor < 1 {
+		return
+	}
+	// Source coordinate of each destination column, in 8.8 fixed point,
+	// sampling at pixel centres.
+	xs := make([]int32, db.Dx())
+	for x := range xs {
+		f := (float64(x)+0.5)/float64(factor) - 0.5
+		f = math.Max(0, math.Min(f, float64(sw-1)-1e-6))
+		xs[x] = int32(f * 256)
+	}
+	row := make([]uint32, sw*4) // the two source rows blended vertically
+	for y := 0; y < db.Dy(); y++ {
+		fy := (float64(y)+0.5)/float64(factor) - 0.5
+		fy = math.Max(0, math.Min(fy, float64(sh-1)-1e-6))
+		y0 := int(fy)
+		wy := uint32((fy - float64(y0)) * 256)
+		r0 := src.Pix[src.PixOffset(sb.Min.X, sb.Min.Y+y0):]
+		r1 := src.Pix[src.PixOffset(sb.Min.X, sb.Min.Y+y0+1):]
+		for i := range row {
+			row[i] = uint32(r0[i])*(256-wy) + uint32(r1[i])*wy // 16.8
+		}
+		di := dst.PixOffset(db.Min.X, db.Min.Y+y)
+		for x := 0; x < db.Dx(); x++ {
+			fx := xs[x]
+			x0 := int(fx >> 8)
+			wx := uint32(fx & 0xff)
+			x1 := x0 + 1
+			if x1 >= sw {
+				x1 = sw - 1
+			}
+			a := (row[x0*4+3]*(256-wx) + row[x1*4+3]*wx) >> 16
+			if a == 0 {
+				di += 4
+				continue
+			}
+			r := (row[x0*4+0]*(256-wx) + row[x1*4+0]*wx) >> 16
+			g := (row[x0*4+1]*(256-wx) + row[x1*4+1]*wx) >> 16
+			b := (row[x0*4+2]*(256-wx) + row[x1*4+2]*wx) >> 16
+			keep := 255 - a
+			dst.Pix[di+0] = uint8(r + uint32(dst.Pix[di+0])*keep/255)
+			dst.Pix[di+1] = uint8(g + uint32(dst.Pix[di+1])*keep/255)
+			dst.Pix[di+2] = uint8(b + uint32(dst.Pix[di+2])*keep/255)
+			dst.Pix[di+3] = uint8(a + uint32(dst.Pix[di+3])*keep/255)
+			di += 4
+		}
+	}
+}
+
+// buildWash renders the instrumental wash - two soft blobs in the accent's
+// colour on a slow orbit - at 1/washScale of the card's size, as a
+// premultiplied image ready to be scaled up over the background. t is the
+// playhead in seconds: the orbit follows the song, not the wall clock, so a
+// paused track holds it still. level fades the whole thing in and out.
+func buildWash(cw, ch int, t, level float64, accent color.RGBA) *image.RGBA {
+	sw, sh := cw/washScale+2, ch/washScale+2
+	img := image.NewRGBA(image.Rect(0, 0, sw, sh))
+	fw, fh := float64(cw), float64(ch)
+	short := math.Min(fw, fh)
+	base := 0.16 * level
+
+	type blob struct {
+		x, y, r float64
+		col     color.RGBA
+	}
+	a1 := t * 0.05
+	a2 := t*-0.037 + 2.1
+	blobs := [2]blob{
+		{fw*0.55 + math.Cos(a1)*fw*0.22, fh*0.40 + math.Sin(a1*0.83)*fh*0.20, short * 0.55,
+			scaleAlpha(premul(accent), base)},
+		{fw*0.42 + math.Cos(a2)*fw*0.26, fh*0.62 + math.Sin(a2*1.1)*fh*0.22, short * 0.45,
+			scaleAlpha(premul(lighten(accent, 0.22)), base*0.8)},
+	}
+
+	for y := 0; y < sh; y++ {
+		py := (float64(y) + 0.5) * washScale
+		for x := 0; x < sw; x++ {
+			px := (float64(x) + 0.5) * washScale
+			var r, g, b, a float64
+			for _, bl := range blobs {
+				d := math.Hypot(px-bl.x, py-bl.y) / bl.r
+				if d >= 1 {
+					continue
+				}
+				f := (1 - d) * (1 - d) // painter.radial's own falloff
+				// Premultiplied source-over: the second blob over the first.
+				sa := float64(bl.col.A) * f / 255
+				keep := 1 - sa
+				r = float64(bl.col.R)*f + r*keep
+				g = float64(bl.col.G)*f + g*keep
+				b = float64(bl.col.B)*f + b*keep
+				a = sa + a*keep
+			}
+			i := img.PixOffset(x, y)
+			img.Pix[i+0] = uint8(math.Min(r, 255))
+			img.Pix[i+1] = uint8(math.Min(g, 255))
+			img.Pix[i+2] = uint8(math.Min(b, 255))
+			img.Pix[i+3] = uint8(math.Min(a*255, 255))
+		}
+	}
+	return img
 }
 
 // shadowRingMask is the f-th of the three nested rings, f=1..3.

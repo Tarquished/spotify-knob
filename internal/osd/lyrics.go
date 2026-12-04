@@ -89,6 +89,19 @@ type LyricsOptions struct {
 	// presses the "Open in Spotify" button. It may block: the panel calls it
 	// on its own goroutine.
 	OnOpenSpotify func(uri string)
+
+	// ReduceMotion turns off everything the panel does purely for feel: the
+	// header glow's pulse, the accent's drift across the cover, the
+	// instrumental wash, the line push and the open fade. What is left is
+	// the plain panel - lyrics, highlight, scroll and controls all still
+	// work. Phrased as an opt-out so the zero value keeps the full panel.
+	//
+	// Windows' own "Animation effects" setting is deliberately not consulted:
+	// plenty of people switch it off to make the desktop feel snappier, not
+	// to ask every app to go still, and following it silently turned this
+	// panel's effects off on exactly such a machine. The config is the one
+	// switch.
+	ReduceMotion bool
 }
 
 // Lyrics panel geometry, in logical pixels before the display scale.
@@ -277,6 +290,11 @@ type LyricsWindow struct {
 	// instrumental gap and back to 0 once lyrics resume, so the background
 	// wash in render() fades rather than snapping. See inLongGap.
 	restLevel float64
+
+	// snapScroll asks the next advance to jump straight to its scroll
+	// target instead of easing there - set when a new song's words arrive,
+	// so they appear in place rather than visibly sliding into it.
+	snapScroll bool
 
 	// Cached rasterisation of the panel's mostly-static chrome. See
 	// lyricscache.go.
@@ -492,6 +510,9 @@ func (w *LyricsWindow) Run(ctx context.Context) error {
 
 func (w *LyricsWindow) px(v float64) float64 { return v * w.scale }
 
+// calm reports whether decorative motion is off. See ReduceMotion.
+func (w *LyricsWindow) calm() bool { return w.opts.ReduceMotion }
+
 func (w *LyricsWindow) opacity() float64 {
 	o := w.opts.Opacity
 	if o <= 0 {
@@ -603,6 +624,9 @@ func (w *LyricsWindow) apply(ctx context.Context, c lyricsCmd) {
 		w.lastClickIdx = -1
 		w.prevActive, w.prevActiveAt = -1, time.Time{}
 		w.restLevel = 0
+		// Fresh words land already in place rather than sliding down from
+		// the top to the reading anchor - see snapScroll.
+		w.snapScroll = true
 		w.pulsePeriod = 0
 		if w.doc != nil && w.doc.Synced {
 			w.pulsePeriod = pulsePeriodFor(w.doc.Lines)
@@ -748,6 +772,11 @@ func (w *LyricsWindow) advance(now time.Time) {
 		w.scrollTo = w.anchorFor(active)
 	}
 	w.scrollTo = w.clampScroll(w.scrollTo)
+	if w.snapScroll {
+		w.snapScroll = false
+		w.scroll = w.scrollTo
+		w.dirty = true
+	}
 
 	dt := now.Sub(w.lastPresent)
 	w.lastPresent = now
@@ -766,7 +795,7 @@ func (w *LyricsWindow) advance(now time.Time) {
 	// snapping, using the same exponential approach as the scroll above so
 	// entering and leaving a long gap both read as a fade.
 	restTarget := 0.0
-	if w.inLongGap(pos) {
+	if !w.calm() && w.inLongGap(pos) {
 		restTarget = 1
 	}
 	if d := restTarget - w.restLevel; math.Abs(d) > 0.004 {
@@ -792,32 +821,58 @@ func (w *LyricsWindow) advance(now time.Time) {
 		w.dirty = w.dirty || int(pos/time.Second) != int((pos-w.frameDur)/time.Second)
 	}
 
-	// The header glow breathes continuously while something is actually
-	// playing, throttled well under frame rate - a slow wobble like this is
-	// no less smooth at 30fps than at 144, and there is no reason to pay for
-	// the difference on every one of the other frames.
-	if w.pulsePeriod > 0 && w.track.Playing && now.Sub(w.lastPulseTick) > 33*time.Millisecond {
+	// The header glow's breathing and the instrumental wash's drift both
+	// move continuously while something is actually playing, throttled well
+	// under frame rate - a slow wobble like this is no less smooth at 30fps
+	// than at 144, and there is no reason to pay for the difference on every
+	// one of the other frames. The wash used to ride on the pulse's ticks
+	// alone, so a song with too few timed lines for a pulse moved its wash
+	// once a second, in steps.
+	drifting := w.pulsePeriod > 0 || w.restLevel > 0.004
+	if drifting && !w.calm() && w.track.Playing && now.Sub(w.lastPulseTick) > 33*time.Millisecond {
 		w.lastPulseTick = now
 		w.dirty = true
 	}
 }
 
 // anchorFor is the scroll offset that puts line i at the reading anchor.
+//
+// Before the first line has started (i < 0, the intro) it anchors on the
+// first line anyway, so the words that are about to come sit where the eye
+// already is instead of pressed against the top edge, half lost in its fade.
 func (w *LyricsWindow) anchorFor(i int) float64 {
-	if i < 0 || i >= len(w.para) {
+	if len(w.para) == 0 {
+		return 0
+	}
+	if i < 0 {
+		i = 0
+	}
+	if i >= len(w.para) {
 		return 0
 	}
 	_, _, _, bodyH := w.bodyRect()
 	return w.para[i].top - bodyH*lyrAnchor
 }
 
+// clampScroll keeps the scroll inside what is worth showing. The floor is
+// negative - the first line is allowed to come down as far as the reading
+// anchor - because with a floor of zero the first line could never reach
+// it: it sat at the very top of the body, inside the edge fade, and was
+// drawn at a fraction of its brightness even while it was the line being
+// sung.
 func (w *LyricsWindow) clampScroll(v float64) float64 {
 	_, _, _, bodyH := w.bodyRect()
-	max := w.contentH - bodyH*0.75 // let the last line rise clear of the footer
-	if max < 0 {
-		max = 0
+	min := 0.0
+	if w.doc != nil && w.doc.Synced {
+		// Plain-text lyrics have no line being sung, so nothing needs to
+		// reach the anchor; they keep starting flush with the top.
+		min = -bodyH * lyrAnchor
 	}
-	return math.Min(math.Max(v, 0), max)
+	max := w.contentH - bodyH*0.75 // let the last line rise clear of the footer
+	if max < min {
+		max = min
+	}
+	return math.Min(math.Max(v, min), max)
 }
 
 // seekTarget maps a pointer position along the rail onto a position in the
@@ -943,9 +998,9 @@ func (w *LyricsWindow) layout() {
 // that is genuinely where the singing stops. For the last line, whatever is
 // left of the track stands in.
 //
-// The window is clamped both ways: never so short that words packed together
-// would blur into one wipe, and never so long that a short line's highlight
-// visibly stalls across a multi-second instrumental gap before the next one.
+// The window is clamped both ways: never so short that every word of a line
+// lands on practically the same instant, and never so long that clicking the
+// last word of a line seeks deep into the instrumental gap after it.
 func (w *LyricsWindow) estimateLineDur(lines []LyricLine, i int) time.Duration {
 	const (
 		minWordDur  = 150 * time.Millisecond
@@ -1007,8 +1062,8 @@ func timeWords(words []string, at, dur time.Duration) []wordSpan {
 // wrapWords packs pre-timed words into rows no wider than maxW, greedily,
 // the same way the plain-text wrapper this replaces did - the difference is
 // that every word keeps its own x position and timing instead of being
-// flattened into one string per row, which is what makes both the karaoke
-// wipe and click-to-seek possible.
+// flattened into one string per row, which is what makes clicking a single
+// word to seek to it possible.
 //
 // A single word wider than maxW is placed on its own row rather than being
 // broken mid-word: breaking it would leave two fragments of what has to stay

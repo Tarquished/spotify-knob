@@ -95,6 +95,7 @@ Config ada di `%APPDATA%\spotify-knob\config.json` dan **udah keisi client ID + 
 | `lyrics.opacity` | `0.94` | Transparansi awal panel, 0.4–1. Slider di panelnya nimpa ini dan disimpan terpisah |
 | `lyrics.scale` | `0` | `0` = ikut DPI sistem |
 | `lyrics.fps` | `0` | `0` = ikut refresh rate monitor |
+| `lyrics.effects` | `true` | `false` = panel polos tanpa efek: glow napas, aksen yang jalan, wash instrumental, transisi baris, dan fade pas dibuka semuanya mati. Lirik, highlight, scroll, dan semua kontrol tetap jalan |
 | `osd.fps` | `0` | `0` = ikut refresh rate monitor. Isi angka buat maksa (misal `60`) |
 
 ### 4. Authorize (sekali doang)
@@ -332,6 +333,8 @@ Sebabnya: selagi panel ketutup, dia berhenti ngikutin posisi lagu sama sekali (n
 
 Pas baris aktif pindah ke baris berikutnya, baris yang baru aja berhenti aktif nggak langsung ganti warna di tempat — dia gerak naik dikit (~6px) sambil warnanya meluntur ke warna baris biasa, kelar dalam 320ms. Bukan efek permanen: begitu transisinya selesai, baris itu balik ke posisi normalnya, cuma warnanya yang beda dari sebelumnya.
 
+Baris yang *baru* aktif juga sama: dia terang pelan-pelan bareng bar aksennya, pakai durasi dan kurva yang persis sama. Versi pertama cuma ngehaluskan baris yang keluar, sementara baris yang masuk langsung nyala penuh dalam satu frame. Sekarang serah-terimanya jadi satu gerakan yang dilihat dari dua ujung.
+
 Efeknya halus banget, sengaja — ini bukan animasi "wipe" seperti karaoke (yang udah dicabut dari fitur klik-kata di atas), cuma nudge kecil biar lirik terasa mengalir maju, bukan baris yang tiba-tiba "loncat" warna.
 
 ### Warna aksen ikut jalan bareng lagu
@@ -340,11 +343,30 @@ Biasanya warna aksen (glow header, bar baris aktif, rail progress) diambil sekal
 
 Lagu yang durasinya nggak diketahui, atau cover art yang cuma ngasih satu warna yang bisa dipakai, tetap pakai warna aksen statis seperti biasa — nggak ada yang berubah buat kasus itu.
 
+**Bug yang sempat lolos:** potongan cover yang isinya cuma putih atau abu-abu (misalnya cover putih dengan satu gambar biru kecil) dulu jatuh ke warna cadangan, yaitu hijau Spotify. Hasilnya, warna aksen ngelantur ke hijau hampir sepanjang lagu, padahal cover-nya biru. Sekarang potongan yang nggak punya warna sendiri ngambil warna aksen cover secara keseluruhan.
+
 ### Latar belakang "bernapas" pas instrumental panjang
 
 Pas playhead ada di bagian yang nggak ada liriknya selama 8 detik atau lebih — intro sebelum baris pertama, outro setelah baris terakhir (kalau durasi lagu diketahui), atau jeda panjang antar-baris — latar belakang kartu dapet wash warna lembut dari warna aksen yang lagi aktif, dua "gumpalan" cahaya lembut yang mengorbit pelan banget (siklus penuh sekitar 2 menit). Bukan lava-lamp yang ramai, cuma variasi kecil di latar yang bikin panel kerasa "hidup" pas nggak ada kata buat ditampilin, bukan macet.
 
 Wash-nya fade in/out sendiri (nggak langsung nyala/mati), dan digambar lewat jalur clip rounded-rect yang sama kayak perbaikan bocor sudut glow header di atas — jadi nggak ada risiko keliatan bocor kotak di pojok.
+
+**Diukur, lalu diperbaiki:** versi pertama ngegambar dua gumpalan itu langsung di tiap frame (akar kuadrat per piksel, dua kali, seluas kartu). Benchmark-nya: render naik dari ~4,3ms ke ~7,7ms per frame selama wash nyala, lewat budget 144fps (6,9ms). Padahal wash-nya geraknya pelan banget (satu putaran ~2 menit). Sekarang wash-nya dihitung di resolusi 1/8, diperbesar pakai upscale khusus, ditempel ke background kartu yang di-cache, dan cuma dibangun ulang paling sering tiap 100ms. Hasilnya ~4,4ms per frame biasa dan ~5,7ms di frame yang kebetulan nge-rebuild, dua-duanya di bawah budget. Gerakannya juga sekarang mulus di semua lagu; dulu wash cuma ikut ke-update kalau glow napas lagi aktif, jadi di lagu yang liriknya terlalu sedikit buat denyut, wash-nya geser patah-patah sekali per detik.
+
+### Fokus ke baris yang lagi dinyanyiin
+
+Dulu semua baris yang belum dinyanyiin tampil dengan kecerahan yang sama, jadi panelnya kelihatan kayak tembok teks. Sekarang tiap baris selain yang aktif makin redup kalau makin jauh dari posisi baca (kayak depth of field di kamera). Mata langsung jatuh ke baris aktif dan satu-dua baris di sekitarnya. Redupnya dihitung dari posisi baris di layar, bukan nomor urutnya, jadi ikut meluncur mulus bareng scroll, bukan lompat pas highlight pindah. Cuma berlaku buat lirik ber-timestamp; lirik teks polos nggak punya "baris aktif", jadi tampil rata kayak biasa.
+
+Ada dua perbaikan yang nyambung:
+
+- **Baris pertama lagu dulu selalu redup**, bahkan pas lagi dinyanyiin. Scroll nggak boleh di bawah nol, jadi baris pertama nempel di tepi atas dan kena efek fade tepi. Sekarang scroll boleh turun sampai baris pertama nyampe posisi baca.
+- **Pas intro**, baris pertama udah nunggu di posisi baca, nggak nempel di atas. Lirik lagu baru juga langsung muncul di tempatnya, nggak meluncur turun dulu.
+
+### Matiin semua efek
+
+`"effects": false` di bagian `lyrics` config bikin panelnya polos: glow nggak napas, warna aksen diem, nggak ada wash instrumental, baris ganti tanpa transisi, dan panel muncul tanpa fade. Lirik, highlight, scroll, klik kata, dan semua kontrol tetap jalan. Berlaku langsung tanpa restart.
+
+Setting Windows "Animation effects" sengaja **nggak** diikutin. Banyak orang matiin itu biar desktop kerasa lebih responsif, bukan karena minta semua aplikasi diem. Kalau diikutin, efek panel ini bakal mati diam-diam di komputer kayak gitu. Jadi saklarnya cuma satu: config.
 
 ### Kenapa panelnya nggak ngerebut fokus
 
@@ -430,6 +452,12 @@ Kalau antreannya belum kebaca (misal knob dipencet sedetik setelah daemon nyala)
 
 Buka panelnya di lagu yang lo sebut, playhead-nya jalan sendiri dari nol, tanpa nyentuh Spotify sama sekali. Ini yang dipakai buat ngerjain desain panelnya — nggak perlu nunggu lagu yang bener muncul di player.
 
+Tanpa cover, panelnya pakai warna aksen cadangan (hijau). Buat nilai warna aksen, mode ambient, atau wash instrumental di cover beneran, kasih URL cover-nya:
+
+```bash
+.in\spotify-knob.exe -preview-lyrics "Tulus - Nala" -preview-art "https://i.scdn.co/image/..."
+```
+
 ---
 
 ## Cara testing manual
@@ -509,6 +537,10 @@ Yang dicover:
 - **Jejak warna aksen** — interpolasi antar-titik warna cover art konsisten di kedua ujung dan di tengah, jatuh balik ke warna aksen statis kalau cover-nya cuma ngasih satu warna dipakai atau durasi lagunya nggak diketahui, dan warnanya ngikutin posisi lagu bukan jam sistem
 - **Sapuan warna cover art** — titik-titik warnanya beneran disapu kiri ke kanan (cover separuh merah separuh biru ngasih balik titik pertama merah, titik terakhir biru), dan cover selebar nol nggak bikin crash
 - **Wash instrumental** — cuma nggambar sesuatu pas ada gap panjang beneran (sebelum baris pertama, sesudah baris terakhir kalau durasinya diketahui, atau antar-baris yang jauh), diem buat lirik yang nggak sinkron atau kosong, dan nggak crash walau nggak ada cover art sama sekali
+- **Cache wash** — background yang udah ada wash-nya dipakai ulang di momen dan level yang sama, background polos dipakai langsung pas wash-nya mati, dan upscaler-nya nggak ngubah apa-apa kalau sumbernya transparan dan nutup penuh kalau sumbernya opaque
+- **Saklar efek** — config tanpa key `effects` tetap nyala, `"effects": false` matiin; panel yang lagi calm nggak ngedrift warna, nggak nyalain wash, dan nggak minta repaint cuma buat denyut
+- **Baris pertama nyampe posisi baca** — lirik ber-timestamp boleh scroll di bawah nol sampai baris pertama nyampe posisi baca, lirik teks polos tetap mulai dari atas, intro udah nunggu di baris pertama, dan lirik lagu baru langsung muncul di tempatnya
+- **Warna aksen cover putih** — potongan cover yang nggak punya warna ngambil warna aksen cover keseluruhan, bukan hijau cadangan
 - **Config** — BOM dari Notepad ditoleransi, UTF-16 ditolak dengan pesan yang jelas, key yang absen tetep pakai default
 - **Riwayat lagu** — mundur berkali-kali jalan beneran, cabang baru ngebuang riwayat di depannya, dan ada batas maksimal
 - **Warna aksen** — nolak background gelap, jatuh ke hijau Spotify kalau cover-nya monokrom

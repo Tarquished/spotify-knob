@@ -26,6 +26,7 @@
     "enabled": true,
     "opacity": 0.94,
     "scale": 0,
-    "fps": 0
+    "fps": 0,
+    "effects": true
   }
 }

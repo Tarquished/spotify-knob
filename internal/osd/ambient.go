@@ -109,7 +109,7 @@ func (w *LyricsWindow) liveAccent(now time.Time) color.RGBA {
 	if base.A == 0 {
 		base = colAccentFallback
 	}
-	if w.lastArt == nil || len(w.lastArt.accents) < 2 || w.track.Duration <= 0 {
+	if w.calm() || w.lastArt == nil || len(w.lastArt.accents) < 2 || w.track.Duration <= 0 {
 		return base
 	}
 	f := clamp01(float64(w.position(now)) / float64(w.track.Duration))

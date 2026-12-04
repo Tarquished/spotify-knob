@@ -531,6 +531,19 @@ func lighten(c color.RGBA, f float64) color.RGBA {
 	}
 }
 
+// smoothstep is 0 below lo, 1 above hi, and an S-curve in between - an
+// easing with no visible edge at either end.
+func smoothstep(lo, hi, v float64) float64 {
+	if hi <= lo {
+		if v < lo {
+			return 0
+		}
+		return 1
+	}
+	t := clamp01((v - lo) / (hi - lo))
+	return t * t * (3 - 2*t)
+}
+
 func clamp01(v float64) float64 {
 	if v < 0 {
 		return 0

@@ -38,15 +38,16 @@ const maxLogBytes = 5 << 20
 
 func main() {
 	var (
-		cfgPath   = flag.String("config", "", "path to config.json (default %APPDATA%\\spotify-knob\\config.json)")
-		verbose   = flag.Bool("verbose", false, "log every knob event and API call")
-		doAuth    = flag.Bool("auth", false, "run the Spotify authorization flow and exit")
-		pasteCode = flag.String("code", "", "finish authorization with a code copied from the callback URL, then exit")
-		noHotkey  = flag.Bool("no-hotkeys", false, "do not install the keyboard hook (HTTP endpoints only)")
-		showVer   = flag.Bool("version", false, "print version and exit")
-		status    = flag.Bool("status", false, "query a running daemon and exit")
-		preview   = flag.Bool("preview", false, "show sample on-screen cards and exit, without touching Spotify")
-		previewLy = flag.String("preview-lyrics", "", "open the lyrics panel on \"artist - title\" and stay up, without touching Spotify")
+		cfgPath    = flag.String("config", "", "path to config.json (default %APPDATA%\\spotify-knob\\config.json)")
+		verbose    = flag.Bool("verbose", false, "log every knob event and API call")
+		doAuth     = flag.Bool("auth", false, "run the Spotify authorization flow and exit")
+		pasteCode  = flag.String("code", "", "finish authorization with a code copied from the callback URL, then exit")
+		noHotkey   = flag.Bool("no-hotkeys", false, "do not install the keyboard hook (HTTP endpoints only)")
+		showVer    = flag.Bool("version", false, "print version and exit")
+		status     = flag.Bool("status", false, "query a running daemon and exit")
+		preview    = flag.Bool("preview", false, "show sample on-screen cards and exit, without touching Spotify")
+		previewLy  = flag.String("preview-lyrics", "", "open the lyrics panel on \"artist - title\" and stay up, without touching Spotify")
+		previewArt = flag.String("preview-art", "", "cover art URL for -preview-lyrics, so the accent and ambient mode can be judged on a real cover")
 	)
 	flag.Parse()
 
@@ -56,7 +57,7 @@ func main() {
 	}
 
 	if *previewLy != "" {
-		if err := runLyricsPreview(*cfgPath, *previewLy, *verbose); err != nil {
+		if err := runLyricsPreview(*cfgPath, *previewLy, *previewArt, *verbose); err != nil {
 			fmt.Fprintln(os.Stderr, "spotify-knob:", err)
 			os.Exit(1)
 		}
@@ -287,7 +288,7 @@ func run(cfgPath string, verbose, doAuth, noHotkey, statusOnly bool, pasteCode s
 // runLyricsPreview opens the panel on a named track and leaves it up, so the
 // panel's design can be worked on without waiting for the right song to come
 // round on the real player. The argument is "artist - title".
-func runLyricsPreview(cfgPath, want string, verbose bool) error {
+func runLyricsPreview(cfgPath, want, artURL string, verbose bool) error {
 	dir, err := config.Dir()
 	if err != nil {
 		return err
@@ -335,6 +336,7 @@ func runLyricsPreview(cfgPath, want string, verbose bool) error {
 	track := osd.LyricsTrack{
 		Title: title, Artist: artist,
 		URI:        "preview:" + want,
+		ArtURL:     artURL,
 		Duration:   total,
 		PositionAt: time.Now(),
 		Playing:    true,
@@ -519,16 +521,19 @@ func osdOptions(cfg config.Config) osd.Options {
 func lyricsOptions(cfg config.Config, store *panelStore) osd.LyricsOptions {
 	g := store.load()
 	opts := osd.LyricsOptions{
-		Enabled:    cfg.Lyrics.Enabled,
-		Opacity:    cfg.Lyrics.Opacity,
-		Scale:      cfg.Lyrics.Scale,
-		FPS:        cfg.Lyrics.FPS,
-		X:          g.X,
-		Y:          g.Y,
-		W:          g.W,
-		H:          g.H,
-		OnGeometry: store.Geometry,
-		OnOpacity:  store.Opacity,
+		Enabled: cfg.Lyrics.Enabled,
+		Opacity: cfg.Lyrics.Opacity,
+		Scale:   cfg.Lyrics.Scale,
+		FPS:     cfg.Lyrics.FPS,
+		// Phrased the other way round in the panel, so a zero-value
+		// LyricsOptions keeps its effects; see osd.LyricsOptions.ReduceMotion.
+		ReduceMotion: !cfg.Lyrics.Effects,
+		X:            g.X,
+		Y:            g.Y,
+		W:            g.W,
+		H:            g.H,
+		OnGeometry:   store.Geometry,
+		OnOpacity:    store.Opacity,
 	}
 	// A value dragged on the slider outlives a restart, and outranks the
 	// config default it started from.

@@ -46,6 +46,11 @@ type Lyrics struct {
 	Opacity float64 `json:"opacity"` // 0.5-1
 	Scale   float64 `json:"scale"`   // 0 follows the system DPI
 	FPS     int     `json:"fps"`     // 0 follows the monitor
+
+	// Effects keeps the panel's decorative motion on: the header glow's
+	// pulse, the accent drifting across the cover, the instrumental wash,
+	// the line push and the open fade. false leaves a plain, still panel.
+	Effects bool `json:"effects"`
 }
 
 // OSD configures the on-screen card.
@@ -97,6 +102,7 @@ func Default() Config {
 			Opacity: 0.94,
 			Scale:   0,
 			FPS:     0,
+			Effects: true,
 		},
 	}
 }

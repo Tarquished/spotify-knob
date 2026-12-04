@@ -8,7 +8,7 @@ import (
 
 // panelForBench is a full-size panel with a real multi-line synced doc, the
 // worst realistic case for render() now that lyrics draw word by word
-// instead of one string per row: an active line mid-song, wiping.
+// instead of one string per row: an active line, mid-song.
 func panelForBench() *LyricsWindow {
 	w := newTestPanel()
 	w.win = &lyricsWin{w: 430, h: 540}
@@ -48,9 +48,9 @@ func BenchmarkLyricsRender(b *testing.B) {
 	}
 }
 
-// The active line is where every extra draw call lives - the wipe redraws
-// each word in it twice - so scrubbing through several words a run is closer
-// to a worst case than sitting on one.
+// Scrubbing moves the playhead every frame, which keeps the position-driven
+// parts of the frame (the accent, the clock, the rail) changing - closer to
+// a worst case than a panel sitting still.
 func BenchmarkLyricsRenderScrubbingWord(b *testing.B) {
 	w := panelForBench()
 	b.ResetTimer()
@@ -67,6 +67,29 @@ func BenchmarkLyricsRenderAmbient(b *testing.B) {
 	w.lastArt.img = nil // exercises the flat-gradient fallback path cheaply
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
+		w.render()
+	}
+}
+
+// The instrumental wash adds two full-card radial fills on every frame it
+// is up, so it is measured on its own rather than assumed to be free.
+func BenchmarkLyricsRenderInstrumental(b *testing.B) {
+	w := panelForBench()
+	w.restLevel = 1
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w.render()
+	}
+}
+
+// The wash's worst case: a rebuild on every frame, which in practice only
+// happens once per washStep.
+func BenchmarkLyricsRenderInstrumentalRebuild(b *testing.B) {
+	w := panelForBench()
+	w.restLevel = 1
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		w.lc.washKey = ""
 		w.render()
 	}
 }

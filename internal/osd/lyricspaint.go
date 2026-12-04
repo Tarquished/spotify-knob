@@ -45,7 +45,7 @@ func (w *LyricsWindow) render() {
 		p.blitMask(w.shadowRingMask(f, cx, cy, cw, ch, rad), rgba(0, 0, 0, 0.34/f))
 	}
 
-	bg := w.cardBackground(int(math.Ceil(cw)), int(math.Ceil(ch)))
+	bg := w.backdrop(int(math.Ceil(cw)), int(math.Ceil(ch)), accent)
 	p.begin(cx, cy, cw, ch)
 	p.roundRect(cx, cy, cw, ch, rad)
 	if bg != nil {
@@ -54,14 +54,12 @@ func (w *LyricsWindow) render() {
 		p.linear(cx, cy, cx, cy+ch, colCardTop, colCardBottom)
 	}
 
-	w.drawInstrumentalWash(cx, cy, cw, ch, rad, accent)
-
 	// Accent bloom behind the header, anchored on the cover. It breathes
 	// gently with the song's own pace when there is a pace worth echoing
 	// (see pulsePeriodFor); otherwise it just sits at its base brightness,
 	// same as before this existed.
 	bloomAlpha := 0.20
-	if w.pulsePeriod > 0 {
+	if w.pulsePeriod > 0 && !w.calm() {
 		bloomAlpha = 0.16 + 0.09*pulseBreath(w.position(time.Now()), w.pulsePeriod)
 	}
 	p.blitMask(w.bloomMask(cx+w.px(48), cy+w.px(30), w.px(240), cx, cy, cw, ch, rad),
@@ -358,42 +356,6 @@ func (w *LyricsWindow) drawClose(cx, cy, r float64) {
 	}
 }
 
-// drawInstrumentalWash is a slow, low-key colour wash that shows through the
-// card fill while the playhead sits in a long instrumental stretch (see
-// inLongGap) - two soft blobs in the accent's own colour, drifting in a
-// wide, gentle orbit rather than sitting still. It never appears on its own:
-// restLevel eases it in and out, so there is nothing to notice snapping on
-// or off, just the background growing a little more alive while there are
-// no words to show and settling back once there are.
-//
-// Position is driven by the playhead rather than the wall clock - the same
-// choice pulseBreath makes - so a paused track holds the wash still instead
-// of drifting on regardless, and it is drawn through the card's own rounded
-// path (the same fix bloomMask needed - see clipToRoundRect) so it never
-// bleeds past the corners the way the header glow once did.
-func (w *LyricsWindow) drawInstrumentalWash(cx, cy, cw, ch, rad float64, accent color.RGBA) {
-	if w.restLevel <= 0.004 {
-		return
-	}
-	p := w.paint
-	t := float64(w.position(time.Now())) / float64(time.Second)
-	base := 0.16 * w.restLevel
-
-	a1 := t * 0.05
-	x1 := cx + cw*0.55 + math.Cos(a1)*cw*0.22
-	y1 := cy + ch*0.40 + math.Sin(a1*0.83)*ch*0.20
-	p.begin(cx, cy, cw, ch)
-	p.roundRect(cx, cy, cw, ch, rad)
-	p.radial(x1, y1, math.Min(cw, ch)*0.55, scaleAlpha(premul(accent), base))
-
-	a2 := t*-0.037 + 2.1
-	x2 := cx + cw*0.42 + math.Cos(a2)*cw*0.26
-	y2 := cy + ch*0.62 + math.Sin(a2*1.1)*ch*0.22
-	p.begin(cx, cy, cw, ch)
-	p.roundRect(cx, cy, cw, ch, rad)
-	p.radial(x2, y2, math.Min(cw, ch)*0.45, scaleAlpha(premul(lighten(accent, 0.22)), base*0.8))
-}
-
 func (w *LyricsWindow) drawBody(accent color.RGBA) {
 	bx, by, bw, bh := w.bodyRect()
 	if bw <= 0 || bh <= 0 {
@@ -416,13 +378,17 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 	fade := w.lineH * lyrFadeLines
 	synced := w.doc.Synced
 	now := time.Now()
+	// The middle of a one-row line sitting at the reading anchor - where
+	// anchorFor parks the active line, and so where the focus falloff below
+	// is measured from.
+	focusY := by + bh*lyrAnchor + w.lineH*0.5
 
 	// Freshly opened, the whole body fades in from nothing over lyrOpenFade
 	// rather than the usual per-line edge fade doing that work - it has
 	// already snapped straight to the right scroll position (see open()),
 	// so there is no motion to hide, just an appearance to soften.
 	openFade := 1.0
-	if !w.openedAt.IsZero() {
+	if !w.openedAt.IsZero() && !w.calm() {
 		if t := now.Sub(w.openedAt); t < lyrOpenFade {
 			openFade = clamp01(float64(t) / float64(lyrOpenFade))
 		}
@@ -438,6 +404,10 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 		alpha := openFade
 		base := colLyrPlain
 		pushT := 0.0
+		// enter is how far the active line is into taking over from the one
+		// before it: 1 once settled, which is also what it is when there was
+		// no line before it to hand over from.
+		enter := 1.0
 		if synced {
 			switch {
 			case i == w.active:
@@ -447,15 +417,23 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 			default:
 				base = colLyrNext
 			}
-			// The line that was active a moment ago settles into its new
-			// look rather than being recoloured on the spot - see
-			// lyrPushDur. base already holds where it is settling to; only
-			// its short trip getting there needs anything extra.
-			if i == w.prevActive {
+			// A hand-over between two lines is one motion seen from both
+			// ends, over the same lyrPushDur and the same curve: the line
+			// that was active settles into its new look while the new one
+			// brightens into its own, instead of one easing out and the
+			// other switching on at full brightness in a single frame.
+			if w.prevActive >= 0 && !w.calm() {
 				if d := now.Sub(w.prevActiveAt); d < lyrPushDur {
 					raw := clamp01(float64(d) / float64(lyrPushDur))
-					pushT = 1 - (1-raw)*(1-raw)*(1-raw) // ease-out cubic
-					base = lerpColor(colLyrActive, base, pushT)
+					t := 1 - (1-raw)*(1-raw)*(1-raw) // ease-out cubic
+					switch i {
+					case w.prevActive:
+						pushT = t
+						base = lerpColor(colLyrActive, base, t)
+					case w.active:
+						enter = t
+						base = lerpColor(colLyrNext, colLyrActive, t)
+					}
 				}
 			}
 		}
@@ -466,6 +444,16 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 		}
 		if d := by + bh - mid; d < fade {
 			alpha *= clamp01(d / fade)
+		}
+		// Depth of field: every line other than the one being sung dims the
+		// further it sits from the reading anchor, so the eye lands on the
+		// active line and the one or two around it instead of a uniform
+		// wall of text. Measured from where the line is drawn rather than
+		// its index, so the falloff glides along with the scroll instead of
+		// stepping when the highlight moves.
+		if synced && i != w.active {
+			d := math.Abs(mid-focusY) / bh
+			alpha *= 1 - 0.55*smoothstep(0.05, 0.55, d)
 		}
 		if alpha <= 0.01 {
 			continue
@@ -486,7 +474,7 @@ func (w *LyricsWindow) drawBody(accent color.RGBA) {
 			p := w.paint
 			p.begin(barX, top+w.px(3), barW, para.h-w.px(6))
 			p.roundRect(barX, top+w.px(3), barW, para.h-w.px(6), barW/2)
-			p.flat(scaleAlpha(premul(accent), alpha*0.95))
+			p.flat(scaleAlpha(premul(accent), alpha*0.95*enter))
 		}
 
 		// A brief upward nudge for the line just settling out of its active

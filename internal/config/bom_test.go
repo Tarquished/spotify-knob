@@ -65,3 +65,26 @@ func TestLoadMergesOverDefaults(t *testing.T) {
 		t.Fatal("absent nested key should keep its default")
 	}
 }
+
+// The lyrics panel's effects default on, an existing config that predates
+// the key keeps them on, and "effects": false turns them off.
+func TestLyricsEffectsDefaultOnAndCanBeTurnedOff(t *testing.T) {
+	dir := t.TempDir()
+	write := func(body string) Config {
+		path := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		c, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	if c := write(`{"client_id":"a","client_secret":"b","lyrics":{"opacity":0.8}}`); !c.Lyrics.Effects {
+		t.Fatal("a config without the key should keep effects on")
+	}
+	if c := write(`{"client_id":"a","client_secret":"b","lyrics":{"effects":false}}`); c.Lyrics.Effects {
+		t.Fatal(`"effects": false should turn them off`)
+	}
+}
